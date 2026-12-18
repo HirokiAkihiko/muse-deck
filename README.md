@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/moccalatte/muse-deck/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/moccalatte/muse-deck"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
-  <img alt="Platforms: Windows, macOS, Linux" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey">
+  <img alt="Platforms: Windows, macOS, Linux, iOS (experimental)" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20iOS%20(experimental)-lightgrey">
   <img alt="Built with Rust and Tauri" src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri-orange">
 </p>
 
@@ -42,7 +42,10 @@ Grab the installer for your OS from the [latest release](https://github.com/mocc
 | --- | --- |
 | Windows 10/11 x64 | `Muse.Deck_<version>_x64-setup.exe` (~5 MB, or the `.msi`) |
 | macOS 14+ (Apple Silicon & Intel) | `Muse.Deck_<version>_aarch64.dmg` / `Muse.Deck_<version>_x64.dmg` (~6 MB) |
+| iOS 17+ **(experimental)** | Unsigned `.ipa` for AltStore/SideStore sideloading only — see the experimental note below |
 | Linux x64 | `Muse.Deck_<version>_amd64.deb` (~7 MB) or `.AppImage` (~90 MB, bundles WebKitGTK) |
+
+> **iOS (experimental):** the iOS build is a sideload-only prototype, not an App Store app. With a free Apple ID it expires every 7 days until refreshed (AltStore/SideStore), counts toward the 3-sideloaded-app limit, and **cannot include the embedded WireGuard VPN** — Apple reserves the NetworkExtension entitlement for paid developer accounts, so on iOS Muse Deck relies on your system VPN app or a manual proxy. Details: [docs/IOS-PROTOTYPE.md](docs/IOS-PROTOTYPE.md).
 
 Verify your download against `SHA256SUMS.txt` in the same release:
 
