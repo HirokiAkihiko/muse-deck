@@ -261,6 +261,7 @@ fn snapshot(app: &AppHandle) -> Snapshot {
 
 fn emit_state(app: &AppHandle) {
     let snap = snapshot(app);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(tray) = app.tray_by_id("main") {
         let status = if snap.locked {
             "Muse Deck — locked".to_string()
@@ -516,6 +517,15 @@ fn handle_download_event(app: &AppHandle, event: DownloadEvent<'_>) -> bool {
 /// fixed local forwarder as its proxy; route changes flip the
 /// forwarder's upstream instead of recreating webviews (recreating with
 /// a different proxy is what made WebView2 fail with 0x8007139F).
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn create_account_webview(_app: &AppHandle, _account: &Account) -> Result<(), String> {
+    // iOS prototype: Tauri multi-webview child views are desktop-only.
+    // Account pages need a WKWebsiteDataStore plugin (see
+    // docs/IOS-PROTOTYPE.md); the shell alone proves the IPA builds.
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn create_account_webview(app: &AppHandle, account: &Account) -> Result<(), String> {
     let state = app.state::<AppState>();
     let window = app
@@ -757,6 +767,10 @@ fn ensure_account_webviews(app: &AppHandle) -> Result<Vec<String>, String> {
 
 /// Hide every account webview. Combined with the forwarder in Blocked
 /// mode this is the fail-closed state: pages neither show nor load.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn hide_account_webviews(_app: &AppHandle) {}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn hide_account_webviews(app: &AppHandle) {
     let accounts = {
         let state = app.state::<AppState>();
@@ -784,6 +798,10 @@ fn hide_account_webviews(app: &AppHandle) {
 
 /// Show the active account webview if traffic is allowed and no modal is
 /// open; hide all others.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn show_active_account_webview(_app: &AppHandle) {}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn show_active_account_webview(app: &AppHandle) {
     let state = app.state::<AppState>();
     let modal_open = *state.modal_open.lock().unwrap();
@@ -1256,6 +1274,7 @@ async fn add_account(app: AppHandle, name: String) -> Result<Snapshot, String> {
         };
         for other in &accounts {
             if other.id != account.id {
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if let Some(webview) = app.get_webview(&account_label(&other.id)) {
                     let _ = webview.hide();
                 }
@@ -1328,6 +1347,7 @@ async fn delete_account(app: AppHandle, account_id: String) -> Result<Snapshot, 
         store.save_state()?;
         (removed, next)
     };
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(webview) = app.get_webview(&account_label(&account_id)) {
         let _ = webview.close();
     }
@@ -1682,6 +1702,7 @@ async fn set_view_bounds(
         store.state.active_account_id.clone()
     };
     if let Some(active_id) = active_id {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Some(webview) = app.get_webview(&account_label(&active_id)) {
             let _ = webview.set_position(LogicalPosition::new(bounds.x, bounds.y));
             let _ = webview.set_size(LogicalSize::new(bounds.width, bounds.height));
@@ -1922,6 +1943,7 @@ fn toggle_vpn(app: &AppHandle) {
 
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_window("main") {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -2093,6 +2115,7 @@ async fn reset_app_data(app: AppHandle) -> Result<Snapshot, String> {
         store.state.accounts.clone()
     };
     for account in &old_accounts {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Some(webview) = app.get_webview(&account_label(&account.id)) {
             let _ = webview.close();
         }
@@ -2276,6 +2299,7 @@ async fn export_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
         .set_title("Save encrypted Muse Deck backup")
         .set_file_name("muse-deck-backup.json")
         .add_filter("Muse Deck backup", &["json"]);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(window) = app.get_window("main") {
         builder = builder.set_parent(&window);
     }
@@ -2314,6 +2338,7 @@ async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
         .file()
         .set_title("Choose a Muse Deck backup")
         .add_filter("Muse Deck backup", &["json"]);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(window) = app.get_window("main") {
         builder = builder.set_parent(&window);
     }
@@ -2375,6 +2400,7 @@ async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
     };
     for account in &old_accounts {
         if !new_ids.contains(&account.id) {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if let Some(webview) = app.get_webview(&account_label(&account.id)) {
                 let _ = webview.close();
             }
@@ -2401,6 +2427,7 @@ async fn pick_conf_file(app: AppHandle) -> Result<Option<String>, String> {
         .file()
         .set_title("Choose a WireGuard .conf file")
         .add_filter("WireGuard config", &["conf", "txt"]);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(window) = app.get_window("main") {
         builder = builder.set_parent(&window);
     }
@@ -2709,12 +2736,15 @@ fn fit_shell(app: &AppHandle, window: &tauri::window::Window) {
     // Physical pixels, no scale-factor arithmetic: converting through
     // LogicalSize shrank the shell below the window on Linux when the
     // reported scale factor disagreed with the webview's.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Ok(size) = window.inner_size() {
         if let Some(shell) = app.get_webview("shell") {
             let _ = shell.set_position(tauri::PhysicalPosition::new(0, 0));
             let _ = shell.set_size(size);
         }
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = window;
     // The account pane rect changed with the window; ask the shell to
     // re-measure and resend bounds (ResizeObserver alone can miss
     // maximize/restore and DPI transitions).
@@ -2811,6 +2841,18 @@ pub fn run() {
                 browser_args: browser_args.clone(),
             });
 
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let window = tauri::WebviewWindowBuilder::new(
+                app,
+                "main",
+                WebviewUrl::App("index.html".into()),
+            )
+            .title("Muse Deck")
+            .build()?
+            .as_ref()
+            .window()
+            .clone();
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let window = WindowBuilder::new(app, "main")
                 .title("Muse Deck")
                 .inner_size(1280.0, 800.0)
@@ -2840,11 +2882,14 @@ pub fn run() {
                 }
                 shell = shell.additional_browser_args(&browser_args);
             }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             window.add_child(
                 shell,
                 LogicalPosition::new(0.0, 0.0),
                 LogicalSize::new(1280.0, 800.0),
             )?;
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let _ = shell;
             // The shell viewport must always equal the visible window:
             // refit explicitly on resize and DPI change instead of
             // trusting auto_resize proportions (see fit_shell).
@@ -2867,7 +2912,11 @@ pub fn run() {
                                 let store = state.store.lock().unwrap();
                                 store.state.close_to_tray
                             };
-                            if close_to_tray && app_handle.tray_by_id("main").is_some() {
+                            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                            let tray_exists = app_handle.tray_by_id("main").is_some();
+                            #[cfg(any(target_os = "android", target_os = "ios"))]
+                            let tray_exists = false;
+                            if close_to_tray && tray_exists {
                                 api.prevent_close();
                                 let _ = window_clone.hide();
                             }
