@@ -2751,6 +2751,7 @@ fn fit_shell(app: &AppHandle, window: &tauri::window::Window) {
     let _ = app.emit("refit-bounds", ());
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
