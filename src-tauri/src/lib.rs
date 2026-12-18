@@ -2848,10 +2848,10 @@ pub fn run() {
                 WebviewUrl::App("index.html".into()),
             )
             .title("Muse Deck")
-            .build()?
-            .as_ref()
-            .window()
-            .clone();
+            .build()?;
+            let window = app
+                .get_window("main")
+                .expect("main window exists after build");
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let window = WindowBuilder::new(app, "main")
                 .title("Muse Deck")
