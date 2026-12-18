@@ -77,3 +77,17 @@ be re-proven for the proxy path before claiming them.
 - `.github/workflows/ios-prototype.yml`: macOS CI builds an
   unsigned device IPA and a simulator build + screenshot.
   Results are recorded in the branch PR/report, not assumed.
+
+## Prototype result (2026-12-18)
+
+CI run 50226720648 on branch `ios-prototype`: **success** both jobs.
+Unsigned device IPA artifact `Muse Deck.ipa` (2.6 MB) and a simulator
+screenshot prove the shell builds, installs, and renders on iPhone.
+The desktop multi-webview architecture does not exist on iOS in
+Tauri (23 compile errors on first attempt: `add_child`, webview
+hide/show/position, tray, dialog parent) — this prototype is
+shell-only on mobile with honest stubs; account pages still need
+the WKWebsiteDataStore plugin described above. The desktop
+two-pane layout is squeezed on a phone screen and needs a mobile
+layout pass. README labels iOS **(experimental)** with the
+sideload limits wherever platforms/downloads are listed.
