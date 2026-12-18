@@ -2874,7 +2874,7 @@ pub fn run() {
             // ratio, which fights the explicit fit_shell below and can
             // leave the shell viewport smaller than the window (modal
             // backdrop ending mid-window). fit_shell owns the size.
-            let mut shell = WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()));
+            let mut shell = WebviewBuilder::<tauri::Wry>::new("shell", WebviewUrl::App("index.html".into()));
             #[cfg(target_os = "windows")]
             {
                 if let Ok(proxy_url) = Url::parse(&forwarder.proxy_url()) {
