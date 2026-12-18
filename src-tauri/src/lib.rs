@@ -1976,6 +1976,13 @@ async fn set_app_settings(
     Ok(snapshot(&app))
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn register_hotkeys(_app: &AppHandle, _hotkey: &str) -> Result<(), String> {
+    // No global hotkeys on mobile; the in-app buttons remain.
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn register_hotkeys(app: &AppHandle, hotkey: &str) -> Result<(), String> {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
     let manager = app.global_shortcut();
@@ -2715,10 +2722,14 @@ fn fit_shell(app: &AppHandle, window: &tauri::window::Window) {
 }
 
 pub fn run() {
-    tauri::Builder::default()
-        // Single instance: a second launch focuses the running app
-        // instead of opening a rival copy that would clobber
-        // state.json/vault.json on its next save.
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init());
+    // Single-instance + global hotkeys are desktop-only plugins; on
+    // mobile the OS owns the single task and there is no global key
+    // capture. iOS prototype: shell must compile without them.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_window("main") {
                 let _ = window.unminimize();
@@ -2726,8 +2737,6 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -2742,7 +2751,8 @@ pub fn run() {
                     }
                 })
                 .build(),
-        )
+        );
+    builder
         .setup(|app| {
             let data_dir = app.path().app_data_dir().expect("app data dir must exist");
             let mut store = Store::load(data_dir);
@@ -2878,6 +2888,8 @@ pub fn run() {
 
             // Tray icon: best-effort. On Linux it may be unavailable
             // (no StatusNotifier host) — degrade honestly, never crash.
+            // Desktop only: iOS/Android have no system tray.
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
                 use tauri::menu::{Menu, MenuItem};
                 use tauri::tray::TrayIconBuilder;

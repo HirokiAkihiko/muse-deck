@@ -1,0 +1,80 @@
+name: iOS prototype (unsigned)
+
+# Prototype only: builds an unsigned IPA for AltStore/SideStore
+# sideloading research. Never publishes a release.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-prototype]
+
+jobs:
+  unsigned-ipa:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - name: Install CocoaPods
+        run: brew install cocoapods || true
+      - run: npm ci
+      - name: Init iOS project
+        run: npx tauri ios init --ci
+      - name: Build unsigned IPA (device)
+        run: npx tauri ios build --target aarch64 --no-sign --ci
+      - name: Collect IPA
+        if: always()
+        run: |
+          mkdir -p out
+          find src-tauri/gen/apple -name '*.ipa' -exec cp {} out/ \; || true
+          find src-tauri/gen/apple -name '*.app' -maxdepth 6 | head -20 || true
+          ls -la out || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: muse-deck-ios-unsigned
+          path: out/
+          if-no-files-found: warn
+
+  simulator-screenshot:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - name: Install CocoaPods
+        run: brew install cocoapods || true
+      - run: npm ci
+      - name: Init iOS project
+        run: npx tauri ios init --ci
+      - name: Build simulator app
+        run: npx tauri ios build --target aarch64-sim --no-sign --ci
+      - name: Boot simulator, install, screenshot
+        run: |
+          APP=$(find src-tauri/gen/apple -name '*.app' -maxdepth 8 | head -1)
+          echo "app=$APP"
+          UDID=$(xcrun simctl list devices available | grep -E 'iPhone' | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          echo "udid=$UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b || true
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch "$UDID" app.musedeck.ios || true
+          sleep 8
+          mkdir -p out
+          xcrun simctl io "$UDID" screenshot out/simulator.png
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: muse-deck-ios-simulator
+          path: out/
+          if-no-files-found: warn
