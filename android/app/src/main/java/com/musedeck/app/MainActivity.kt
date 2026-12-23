@@ -2545,6 +2545,9 @@ class MainActivity : AppCompatActivity() {
         content.addView(menuRow(
             s("Impor file .conf", "Import .conf file")
         ) { importLauncher.launch(arrayOf("*/*")) })
+        content.addView(menuRow(
+            s("VPN gratis (Cloudflare WARP)", "Free VPN (Cloudflare WARP)")
+        ) { createWarpProfile() })
         manageProfilesButton = menuRow("") { manageProfilesDialog() }
         content.addView(manageProfilesButton)
         content.addView(
@@ -14062,6 +14065,7 @@ class MainActivity : AppCompatActivity() {
         val statusLabel = statusText.text.toString()
         vpnIo.execute {
             val ip = IpProbe.fetchPublicIp()
+            val location = ip?.let { IpProbeFetchLocation(it) }
             val verdict = when {
                 // Keadaan berubah selagi probe antre/berjalan: hasil
                 // campuran dua keadaan tidak boleh jadi vonis.
@@ -14097,6 +14101,14 @@ class MainActivity : AppCompatActivity() {
                         "Visible public IP: ${ip ?: "not detected"}"
                     )
                 )
+                if (location != null) {
+                    appendLine(
+                        s(
+                            "Lokasi IP: ${location.label()}",
+                            "IP location: ${location.label()}"
+                        )
+                    )
+                }
                 appendLine(
                     s(
                         "Timezone halaman: ${eff.timeZone ?: "sistem HP"}",
@@ -17535,6 +17547,49 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton(s("Batal", "Cancel"), null)
             .show()
+    }
+
+
+    private fun createWarpProfile() {
+        toast(s("Membuat config WARP gratis…", "Creating free WARP config…"))
+        io.execute {
+            try {
+                val text = WarpFree.createConfText()
+                val parsed = WgConfParser.parse(text)
+                val profile = store.addProfile(
+                    "WARP gratis", text, parsed.summary()
+                )
+                runOnUiThread {
+                    profiles = store.loadProfiles()
+                    store.selectedProfileId = profile.id
+                    updateManageProfilesLabel()
+                    refreshIsolation(reload = true)
+                    if (vpnState.vpnDesired) {
+                        toast(s(
+                            "Profil WARP gratis tersimpan. Menyambungkan VPN…",
+                            "Free WARP profile saved. Connecting the VPN…"
+                        ))
+                        requestConnect(profile)
+                    } else {
+                        toast(s(
+                            "Profil WARP gratis tersimpan terenkripsi. " +
+                                "Nyalakan tombol VPN untuk memakai. " +
+                                "Server terdekat, negara tidak bisa dipilih.",
+                            "Free WARP profile saved encrypted. " +
+                                "Turn on the VPN switch to use it. " +
+                                "Nearest server, country cannot be chosen."
+                        ))
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    errorDialog(
+                        s("Gagal membuat WARP gratis", "Failed to create free WARP"),
+                        localizeErrorMessage(e.message, uiLang)
+                    )
+                }
+            }
+        }
     }
 
     private fun importConf(uri: Uri) {
