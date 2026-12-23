@@ -91,3 +91,34 @@ object IpProbe {
         return null
     }
 }
+
+/** Lokasi perkiraan IP publik: negara, kota, ISP. Null bila gagal. */
+data class IpLocation(val country: String, val city: String, val isp: String) {
+    fun label(): String =
+        listOf(city, country, isp).filter { it.isNotBlank() }.joinToString(", ")
+}
+
+fun IpProbeFetchLocation(ip: String, timeoutMs: Int = 8_000): IpLocation? {
+    if (!IpProbe.isValidIpLiteral(ip)) return null
+    return try {
+        val conn = URL(
+            "https://ipapi.co/$ip/json/"
+        ).openConnection() as HttpURLConnection
+        conn.connectTimeout = timeoutMs
+        conn.readTimeout = timeoutMs
+        conn.setRequestProperty("User-Agent", "MuseDeck")
+        val text = conn.inputStream.bufferedReader().use { it.readText() }
+        val json = org.json.JSONObject(text)
+        if (json.optBoolean("error", false)) return null
+        val loc = IpLocation(
+            country = json.optString("country_name"),
+            city = json.optString("city"),
+            isp = json.optString("org")
+        )
+        if (loc.label().isBlank()) null else loc
+    } catch (e: Exception) {
+        // Lokasi hanya pelengkap tampilan; gagal tidak mengubah
+        // status VPN yang sudah terbukti dari IP-nya.
+        null
+    }
+}
