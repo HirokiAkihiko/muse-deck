@@ -41,7 +41,7 @@ private val EXTENSION_MIME = mapOf(
 )
 
 private val MIME_PATTERN = Regex(
-    """^[a-z0-9!#$&^_.+-]+/([a-z0-9!#$&^_.+-]+|\*)$"""
+    """^([a-z0-9!#$&^_.+-]+|\*)/([a-z0-9!#$&^_.+-]+|\*)$"""
 )
 
 /**
