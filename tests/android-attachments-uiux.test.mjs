@@ -50,9 +50,18 @@ assert.match(main, /pendingMediaList/);
 // Per-file removal + honest partial-failure summary.
 assert.match(main, /Hapus lampiran \$\{pending\.name\}/);
 assert.match(main, /lampiran terkirim/);
-// The page file chooser keeps the page's own multiple mode:
-// createIntent() is what carries EXTRA_ALLOW_MULTIPLE.
+// The page file chooser keeps the page's own multiple mode.
+// SAF OPEN_DOCUMENT (one tap picks) instead of GET_CONTENT,
+// which on Samsung opens My Files checkbox mode where a tap
+// only ticks and Batal silently attaches nothing.
+assert.match(main, /Intent\.ACTION_OPEN_DOCUMENT/);
+assert.match(main, /EXTRA_ALLOW_MULTIPLE, multiple/);
+assert.match(main, /fileChooserMimeSpec\(/);
+// Capture + fallback still use the platform intent.
 assert.match(main, /fileChooserParams\?\.createIntent\(\)/);
+// Picker outcome is never silent: selected/cancelled/empty toast.
+assert.match(main, /fileChooserOutcome\(/);
+assert.match(main, /Pemilihan file dibatalkan/);
 ok("bulk multi-file attach: picker, list, per-file remove, partial summary");
 
 // ---- paste attachment -----------------------------------------

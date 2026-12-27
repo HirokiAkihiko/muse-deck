@@ -965,12 +965,86 @@ class MainActivity : AppCompatActivity() {
             filePathCallback = null
             fileChooserAccountId = null
             fileChooserFromPopup = false
-            val uris = if (result.resultCode == RESULT_OK) {
-                WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
-            } else {
-                null
+            // Parse by hand as well as via parseResult: some
+            // pickers return the selection only in clipData, and
+            // a silent empty result reads as "cannot send file".
+            val picked = ArrayList<String?>()
+            if (result.resultCode == RESULT_OK) {
+                WebChromeClient.FileChooserParams
+                    .parseResult(result.resultCode, result.data)
+                    ?.forEach { picked.add(it?.toString()) }
+                result.data?.data?.let { picked.add(it.toString()) }
+                val clip = result.data?.clipData
+                if (clip != null) {
+                    for (i in 0 until clip.itemCount) {
+                        picked.add(clip.getItemAt(i)?.uri?.toString())
+                    }
+                }
             }
-            callback?.onReceiveValue(uris)
+            val uriStrings = dedupeChooserUris(picked)
+            val uris = uriStrings.map { Uri.parse(it) }
+            for (uri in uris) {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (e: Exception) {
+                    // Grant may be transient-only; the WebView
+                    // reads it now, which still works.
+                }
+            }
+            AppLog.log(
+                "file_chooser_result ok=" +
+                    (result.resultCode == RESULT_OK) +
+                    " count=" + uris.size
+            )
+            when (
+                fileChooserOutcome(
+                    result.resultCode == RESULT_OK, uris.size
+                )
+            ) {
+                FileChooserOutcome.SELECTED -> toast(
+                    s(
+                        "📎 ${uris.size} file dipilih, " +
+                            "lampiran masuk ke chat.",
+                        "📎 ${uris.size} file(s) picked, " +
+                            "attached to the chat."
+                    )
+                )
+                FileChooserOutcome.CANCELLED -> toast(
+                    s(
+                        "Pemilihan file dibatalkan, " +
+                            "tidak ada lampiran yang masuk.",
+                        "File picking cancelled, " +
+                            "nothing was attached."
+                    )
+                )
+                FileChooserOutcome.EMPTY -> toast(
+                    s(
+                        "Pemilih file kembali tanpa file. " +
+                            "Coba lagi, ketuk satu file " +
+                            "untuk langsung memilihnya.",
+                        "The file picker returned no file. " +
+                            "Try again and tap one file " +
+                            "to pick it directly."
+                    )
+                )
+            }
+            if (callback == null && uris.isNotEmpty()) {
+                toast(
+                    s(
+                        "File terpilih tapi chat tujuan sudah " +
+                            "tertutup, lampiran tidak terkirim.",
+                        "File picked but the target chat is " +
+                            "gone, nothing was sent."
+                    )
+                )
+            }
+            callback?.onReceiveValue(
+                if (uris.isEmpty()) null
+                else uris.toTypedArray()
+            )
         }
 
     // Izin notifikasi pembaruan: diminta HANYA saat pengguna
@@ -17552,7 +17626,43 @@ class MainActivity : AppCompatActivity() {
             this@MainActivity.filePathCallback = filePathCallback
             this@MainActivity.fileChooserAccountId = accountId
             this@MainActivity.fileChooserFromPopup = isPopup
-            val intent = fileChooserParams?.createIntent()
+            // createIntent() is ACTION_GET_CONTENT, which on
+            // Samsung opens My Files in checkbox multi-select
+            // mode where a tap only ticks the file and "Batal"
+            // silently attaches nothing. Build an SAF
+            // OPEN_DOCUMENT intent instead: one tap picks.
+            // Camera capture keeps the platform intent.
+            val capture = fileChooserParams?.isCaptureEnabled ==
+                true
+            val multiple = fileChooserParams?.mode ==
+                FileChooserParams.MODE_OPEN_MULTIPLE
+            val (mimeType, mimeExtra) = fileChooserMimeSpec(
+                fileChooserParams?.acceptTypes
+            )
+            val intent = if (capture) {
+                fileChooserParams?.createIntent()
+            } else {
+                Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = mimeType
+                    if (mimeExtra.isNotEmpty()) {
+                        putExtra(
+                            Intent.EXTRA_MIME_TYPES, mimeExtra
+                        )
+                    }
+                    putExtra(
+                        Intent.EXTRA_ALLOW_MULTIPLE, multiple
+                    )
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            }
+            AppLog.log(
+                "file_chooser_open multiple=" + multiple +
+                    " capture=" + capture +
+                    " type=" + mimeType
+            )
             if (intent == null) {
                 this@MainActivity.filePathCallback = null
                 this@MainActivity.fileChooserAccountId = null
@@ -17564,11 +17674,34 @@ class MainActivity : AppCompatActivity() {
                 fileChooserLauncher.launch(intent)
                 true
             } catch (e: Exception) {
+                // SAF picker missing: fall back to the platform
+                // intent before giving up on the callback.
+                val fallback = try {
+                    fileChooserParams?.createIntent()
+                } catch (e2: Exception) {
+                    null
+                }
+                if (fallback != null && fallback !== intent) {
+                    try {
+                        fileChooserLauncher.launch(fallback)
+                        return true
+                    } catch (e3: Exception) {
+                        // fall through to null answer below
+                    }
+                }
                 // Tidak ada pemilih file: callback wajib dijawab null,
                 // kalau tidak halaman menunggu selamanya.
                 this@MainActivity.filePathCallback = null
                 this@MainActivity.fileChooserAccountId = null
                 this@MainActivity.fileChooserFromPopup = false
+                toast(
+                    s(
+                        "Pemilih file tidak bisa dibuka " +
+                            "di perangkat ini.",
+                        "The file picker cannot be opened " +
+                            "on this device."
+                    )
+                )
                 filePathCallback?.onReceiveValue(null)
                 false
             }
