@@ -12,8 +12,28 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
+      # Persistent fork signing: the keystore lives only in
+      # Actions secrets, so every fork APK shares one signature
+      # and updates install in place. Without the secret the
+      # build falls back to a random CI debug key (signature
+      # changes every run, in-place update impossible).
+      - name: Restore fork signing keystore
+        env:
+          FORK_KEYSTORE_B64: ${{ secrets.FORK_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$FORK_KEYSTORE_B64" ]; then
+            echo "$FORK_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/fork-signing.p12"
+            echo "MUSEDECK_KEYSTORE_PATH=$RUNNER_TEMP/fork-signing.p12" >> "$GITHUB_ENV"
+            echo "Fork signing keystore restored."
+          else
+            echo "No FORK_KEYSTORE_B64 secret; debug signing fallback."
+          fi
       - name: Build APK
         working-directory: android
+        env:
+          MUSEDECK_KEYSTORE_PASSWORD: ${{ secrets.FORK_KEYSTORE_PASSWORD }}
+          MUSEDECK_KEY_PASSWORD: ${{ secrets.FORK_KEY_PASSWORD }}
+          MUSEDECK_KEY_ALIAS: musedeck
         run: ./gradlew assembleRelease --stacktrace
       - name: Rename
         run: cp android/app/build/outputs/apk/release/*.apk MuseDeck-fork.apk

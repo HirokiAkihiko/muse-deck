@@ -2942,9 +2942,18 @@ class MainActivity : AppCompatActivity() {
         private var sharedUrl: String = prefs.getString("url", "").orEmpty()
         private var sharedAnon: String = prefs.getString("anon", "").orEmpty()
 
-        private var overlay: ScrollView? = null
+        private var overlay: FrameLayout? = null
         private var backCallback: OnBackPressedCallback? = null
+        // rootBox fills the overlay; `content` is the current
+        // append target (scroll column for list/manage, rootBox
+        // itself for the chat layout with sticky composer).
+        private lateinit var rootBox: LinearLayout
         private lateinit var content: LinearLayout
+        private var pageScroll: ScrollView? = null
+        private var chatScroll: ScrollView? = null
+        // Detail screen: "chat" (group-chat bubbles + sticky
+        // composer) or "manage" (members/tasks/export/settings).
+        private var detailPanel: String = "chat"
 
         private var openSlug: String? = null
         private var statusMsg: String = ""
@@ -3037,25 +3046,24 @@ class MainActivity : AppCompatActivity() {
                 if (room != null && !busy && !loading) {
                     refreshDetail(room, silent = true, initial = false)
                 }
-                pollHandler.postDelayed(this, 6000L)
+                pollHandler.postDelayed(this, 4000L)
             }
         }
 
         fun show() {
             migrateLegacyInvite()
-            content = LinearLayout(this@MainActivity).apply {
+            rootBox = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(10), dp(16), dp(32))
             }
-            overlay = ScrollView(this@MainActivity).apply {
+            content = rootBox
+            overlay = FrameLayout(this@MainActivity).apply {
                 tag = "roomBroadcastPage"
                 setBackgroundColor(canvas)
-                isFillViewport = true
                 addView(
-                    content,
-                    ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    rootBox,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
                     )
                 )
             }
@@ -3071,10 +3079,13 @@ class MainActivity : AppCompatActivity() {
             // dulu, dari daftar menutup halaman — bukan pindah tab.
             backCallback = object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (openSlug != null) {
-                        backToList()
-                    } else {
-                        closePage()
+                    when {
+                        openSlug != null && detailPanel == "manage" -> {
+                            detailPanel = "chat"
+                            render()
+                        }
+                        openSlug != null -> backToList()
+                        else -> closePage()
                     }
                 }
             }
@@ -3396,7 +3407,11 @@ class MainActivity : AppCompatActivity() {
             }
             statusView?.apply {
                 text = message
-                visibility = if (message.isEmpty()) View.GONE else View.VISIBLE
+                visibility = if (statusLineVisible()) {
+                    View.VISIBLE
+                } else {
+                    View.GONE
+                }
                 setTextColor(if (error) danger else ink)
                 background = roundedBg(
                     if (error) {
@@ -3409,12 +3424,31 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        /**
+         * In the chat screen a green "✓ Terkirim" block reads as
+         * a form banner; success already toasts, so only errors
+         * and in-progress lines stay visible there.
+         */
+        private fun statusLineVisible(): Boolean {
+            if (statusMsg.isEmpty()) return false
+            if (openSlug != null && detailPanel == "chat" &&
+                !statusError && statusMsg.startsWith("✓")
+            ) {
+                return false
+            }
+            return true
+        }
+
         private fun statusBanner(): TextView {
             val view = wrapLabel(statusMsg, color = ink).apply {
                 setTextIsSelectable(true)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                visibility =
-                    if (statusMsg.isEmpty()) View.GONE else View.VISIBLE
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                textSize = 14f
+                visibility = if (statusLineVisible()) {
+                    View.VISIBLE
+                } else {
+                    View.GONE
+                }
                 if (statusError) setTextColor(danger)
                 background = roundedBg(
                     if (statusError) {
@@ -4069,6 +4103,33 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        /** Scrollable padded column for list/manage screens. */
+        private fun scrollColumn() {
+            val col = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(10), dp(16), dp(32))
+            }
+            val scroll = ScrollView(this@MainActivity).apply {
+                isFillViewport = true
+                addView(
+                    col,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                )
+            }
+            pageScroll = scroll
+            content = col
+            rootBox.addView(
+                scroll,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+
         private fun render(scrollTop: Boolean = false) {
             captureDrafts()
             // Drop stale refs before rebuilding.
@@ -4082,15 +4143,25 @@ class MainActivity : AppCompatActivity() {
             headerBox = null; messagesBox = null
             mediaProgressView = null
             membersBox = null; tasksBox = null
-            content.removeAllViews()
+            chatScroll = null; pageScroll = null
+            rootBox.removeAllViews()
             val room = currentRoom()
-            if (room == null) {
-                openSlug = null
-                renderList()
-            } else {
-                renderDetail(room)
+            when {
+                room == null -> {
+                    openSlug = null
+                    scrollColumn()
+                    renderList()
+                }
+                detailPanel == "manage" -> {
+                    scrollColumn()
+                    renderManage(room)
+                }
+                else -> {
+                    content = rootBox
+                    renderChat(room)
+                }
             }
-            if (scrollTop) overlay?.scrollTo(0, 0)
+            if (scrollTop) pageScroll?.scrollTo(0, 0)
         }
 
         /** Invalidate any in-flight refresh (navigation wins). */
@@ -4103,6 +4174,7 @@ class MainActivity : AppCompatActivity() {
             captureDrafts()
             invalidateRefresh()
             openSlug = room.slug
+            detailPanel = "chat"
             room.lastOpenedMs = System.currentTimeMillis()
             modeChoice = room.mode
             info = null
@@ -4125,7 +4197,7 @@ class MainActivity : AppCompatActivity() {
             persistAll()
             render(scrollTop = true)
             pollHandler.removeCallbacks(pollRunnable)
-            pollHandler.postDelayed(pollRunnable, 6000L)
+            pollHandler.postDelayed(pollRunnable, 4000L)
             refreshDetail(room, silent = false, initial = true)
         }
 
@@ -4968,51 +5040,243 @@ class MainActivity : AppCompatActivity() {
 
         // ---------------- detail screen ----------------
 
-        private fun renderDetail(room: SavedRoom) {
-            content.addView(
-                fullButton(s("← Daftar room", "← Room list")) {
-                    backToList()
-                }
+        /** Small round icon button for the chat header/composer. */
+        private fun iconButton(
+            glyph: String,
+            desc: String,
+            primary: Boolean = false,
+            onClick: () -> Unit
+        ): Button = Button(this@MainActivity).apply {
+            text = glyph
+            contentDescription = desc
+            isAllCaps = false
+            textSize = if (primary) 18f else 19f
+            setTextColor(if (primary) Color.WHITE else accent)
+            background = roundedBg(
+                if (primary) Color.parseColor("#7C3AED")
+                else fillControl,
+                24
             )
-            content.addView(pageTitle(room.displayTitle()))
-            headerBox = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-            }
-            content.addView(headerBox)
-            renderHeader(room)
-            content.addView(statusBanner())
-            content.addView(
-                fullButton(s("↻ Muat ulang room", "↻ Reload room")) {
-                    refreshDetail(room, silent = false, initial = false)
-                }
+            minWidth = dp(48)
+            minimumWidth = dp(48)
+            minHeight = dp(48)
+            setPadding(0, 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(
+                dp(48), dp(48)
+            ).apply { marginStart = dp(4) }
+            setOnClickListener { onClick() }
+        }
+
+        private fun chatMenu(room: SavedRoom) {
+            val items = arrayOf(
+                s("👥 Anggota & kelola room", "👥 Members & manage room"),
+                s("↻ Muat ulang pesan", "↻ Reload messages"),
+                s("🔗 Salin link undanganku", "🔗 Copy my invite link"),
+                s("← Daftar room", "← Room list")
             )
-            // The composer sits after up to 200 message cards;
-            // without a jump, replying means scrolling the
-            // whole history every time.
-            content.addView(
-                fullButton(
-                    s("↓ Tulis pesan", "↓ Write a message")
-                ) {
-                    val field = messageField
-                    val scroll = overlay
-                    if (field != null && scroll != null) {
-                        val fieldLoc = IntArray(2)
-                        val scrollLoc = IntArray(2)
-                        field.getLocationOnScreen(fieldLoc)
-                        scroll.getLocationOnScreen(scrollLoc)
-                        scroll.smoothScrollTo(
-                            0,
-                            scroll.scrollY +
-                                (fieldLoc[1] - scrollLoc[1]) -
-                                dp(80)
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle(room.displayTitle())
+                .setItems(items) { _, which ->
+                    when (which) {
+                        0 -> {
+                            captureDrafts()
+                            detailPanel = "manage"
+                            render()
+                        }
+                        1 -> refreshDetail(
+                            room, silent = false, initial = false
                         )
-                        field.requestFocus()
+                        2 -> {
+                            if (room.myToken.isBlank()) {
+                                announce(
+                                    s(
+                                        "✗ Token kamu tidak tersimpan di HP ini, jadi link tidak bisa dibuat.",
+                                        "✗ Your token is not saved on this phone, so no link can be made."
+                                    ),
+                                    error = true
+                                )
+                            } else {
+                                copyToClipboard(
+                                    buildInviteLink(
+                                        room.slug, room.myName,
+                                        room.myToken,
+                                        effectiveUrl(room),
+                                        effectiveAnon(room),
+                                        room.title
+                                    ),
+                                    s(
+                                        "✓ Link undanganmu tersalin. Jangan bagikan ke orang lain — link ini adalah izinmu.",
+                                        "✓ Your invite link copied. Do not share it — this link is your permission."
+                                    )
+                                )
+                            }
+                        }
+                        else -> backToList()
                     }
                 }
+                .show()
+        }
+
+        private fun composerPlusMenu(room: SavedRoom) {
+            val labels = mutableListOf<String>()
+            for (scenario in ROOM_SCENARIOS) {
+                labels.add(s(scenario.labelId, scenario.labelEn))
+            }
+            labels.add(
+                s("📎 Lampirkan file", "📎 Attach files")
             )
+            labels.add(
+                s(
+                    "📋 Tempel lampiran dari clipboard",
+                    "📋 Paste attachment from clipboard"
+                )
+            )
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle(
+                    s(
+                        "Template & lampiran",
+                        "Templates & attachments"
+                    )
+                )
+                .setItems(labels.toTypedArray()) { _, which ->
+                    when {
+                        which < ROOM_SCENARIOS.size -> {
+                            val scenario = ROOM_SCENARIOS[which]
+                            captureDrafts()
+                            val text = scenarioText(
+                                scenario,
+                                uiLang == UiLanguage.INDONESIAN
+                            )
+                            room.draft = if (room.draft.isBlank()) {
+                                text
+                            } else {
+                                room.draft.trimEnd() + "\n" + text
+                            }
+                            persistAll()
+                            render()
+                            messageField?.requestFocus()
+                        }
+                        which == ROOM_SCENARIOS.size -> {
+                            if (canAttachMedia(room)) {
+                                try {
+                                    roomMediaLauncher.launch(
+                                        arrayOf("*/*")
+                                    )
+                                } catch (_: Exception) {
+                                    announce(
+                                        s(
+                                            "✗ Pemilih file tidak bisa dibuka di HP ini.",
+                                            "✗ The file picker cannot be opened on this phone."
+                                        ),
+                                        error = true
+                                    )
+                                }
+                            }
+                        }
+                        else -> {
+                            if (canAttachMedia(room)) {
+                                pasteAttachmentFromClipboard()
+                            }
+                        }
+                    }
+                }
+                .show()
+        }
+
+        /**
+         * Group-chat screen: fixed header, scrolling bubbles,
+         * sticky composer. Members/tasks/export live in the
+         * manage panel (👥 / ⋮), not as form blocks here.
+         */
+        private fun renderChat(room: SavedRoom) {
+            // --- header bar ---
+            val header = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg(card, 0)
+                setPadding(dp(6), dp(8), dp(10), dp(8))
+            }
+            header.addView(
+                iconButton(
+                    "←", s("Daftar room", "Room list")
+                ) { backToList() }
+            )
+            header.addView(
+                TextView(this@MainActivity).apply {
+                    text = room.displayTitle().trim()
+                        .firstOrNull()?.uppercase() ?: "👥"
+                    textSize = 18f
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    background = roundedBg(
+                        Color.parseColor("#7C3AED"), 24
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        dp(44), dp(44)
+                    ).apply { marginStart = dp(2) }
+                }
+            )
+            headerBox = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                ).apply { marginStart = dp(10) }
+                isClickable = true
+                contentDescription = s(
+                    "Anggota & kelola room",
+                    "Members & manage room"
+                )
+                setOnClickListener {
+                    captureDrafts()
+                    detailPanel = "manage"
+                    render()
+                }
+            }
+            header.addView(headerBox)
+            renderHeader(room)
+            header.addView(
+                iconButton(
+                    "↻", s("Muat ulang pesan", "Reload messages")
+                ) {
+                    refreshDetail(
+                        room, silent = false, initial = false
+                    )
+                }
+            )
+            header.addView(
+                iconButton(
+                    "👥",
+                    s("Anggota & kelola room", "Members & manage room")
+                ) {
+                    captureDrafts()
+                    detailPanel = "manage"
+                    render()
+                }
+            )
+            header.addView(
+                iconButton(
+                    "⋮", s("Menu room", "Room menu")
+                ) { chatMenu(room) }
+            )
+            content.addView(header)
+            // Subtle status line (errors / sending), not a banner
+            // block: success already toasts via announce().
+            val statusWrap = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, dp(12), 0)
+            }
+            statusWrap.addView(statusBanner())
+            content.addView(statusWrap)
 
             if (room.myName.isBlank()) {
                 val box = cardBox()
+                box.layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = dp(12); marginEnd = dp(12)
+                    topMargin = dp(8)
+                }
                 box.addView(
                     wrapLabel(
                         s(
@@ -5063,77 +5327,62 @@ class MainActivity : AppCompatActivity() {
                 content.addView(box)
             }
 
-            // --- messages ---
-            content.addView(
-                sectionTitle(s("Pesan di room", "Room messages"))
-            )
+            // --- message bubbles (own scroll area) ---
             messagesBox = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(8))
             }
-            content.addView(messagesBox)
-            renderMessages(room)
-            content.addView(
-                wrapLabel(
-                    s("Tulis pesan", "Write a message"),
-                    bold = true, color = ink
-                )
-            )
-            // Scenario starters fill the box, never send.
-            content.addView(
-                wrapLabel(
-                    s(
-                        "Mulai dari skenario (mengisi kotak, tidak langsung kirim):",
-                        "Start with a scenario (fills the box, does not send):"
+            val scroll = ScrollView(this@MainActivity).apply {
+                isFillViewport = true
+                addView(
+                    messagesBox,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
                     )
                 )
-            )
-            val scenarioRow = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-            }
-            for (scenario in ROOM_SCENARIOS) {
-                scenarioRow.addView(
-                    smallButton(
-                        s(scenario.labelId, scenario.labelEn)
-                    ) {
-                        captureDrafts()
-                        val text = scenarioText(
-                            scenario,
-                            uiLang == UiLanguage.INDONESIAN
-                        )
-                        room.draft = if (room.draft.isBlank()) {
-                            text
-                        } else {
-                            room.draft.trimEnd() + "\n" + text
-                        }
-                        persistAll()
-                        render()
-                    }.apply {
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { marginEnd = dp(6) }
-                    }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
                 )
             }
-            content.addView(
-                HorizontalScrollView(this@MainActivity).apply {
-                    isHorizontalScrollBarEnabled = false
-                    addView(scenarioRow)
-                }
-            )
+            chatScroll = scroll
+            content.addView(scroll)
+            messagesSig = ""
+            renderMessages(room)
+            scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+
+            // --- composer block (sticky bottom) ---
+            val composerBox = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundedBg(card, 0)
+                setPadding(dp(10), dp(6), dp(10), dp(10))
+            }
             if (replyToId > 0L) {
-                val chip = cardBox()
+                val chip = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = roundedBg(fillControl, 12)
+                    setPadding(dp(10), dp(4), dp(4), dp(4))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                }
                 chip.addView(
                     wrapLabel(
-                        s(
-                            "Membalas $replyToFrom: $replyToExcerpt",
-                            "Replying to $replyToFrom: $replyToExcerpt"
-                        ),
-                        color = ink
-                    )
+                        "↩ $replyToFrom: $replyToExcerpt",
+                        size = 13f, color = ink
+                    ).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            1f
+                        )
+                    }
                 )
                 chip.addView(
-                    fullButton(
+                    iconButton(
+                        "✕",
                         s("Batalkan balasan", "Cancel reply")
                     ) {
                         replyToId = 0L
@@ -5142,17 +5391,58 @@ class MainActivity : AppCompatActivity() {
                         render()
                     }
                 )
-                content.addView(chip)
+                composerBox.addView(chip)
             }
-            // Drama role mention chips: insert @Role into composer.
-            content.addView(
-                wrapLabel(
-                    s(
-                        "Mention peran tim drama:",
-                        "Mention a drama team role:"
-                    )
+            if (pendingMediaList.isNotEmpty()) {
+                val bar = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = roundedBg(fillControl, 12)
+                    setPadding(dp(10), dp(4), dp(4), dp(4))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                }
+                bar.addView(
+                    wrapLabel(
+                        "📎 " + pendingMediaList.joinToString(", ") {
+                            it.name
+                        } + if (mediaProgress.isNotEmpty()) {
+                            "\n$mediaProgress"
+                        } else {
+                            ""
+                        },
+                        size = 13f, color = ink
+                    ).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            1f
+                        )
+                    }
                 )
-            )
+                mediaProgressView = null
+                bar.addView(
+                    smallButton(
+                        s("Kirim lampiran", "Send attachments")
+                    ) { sendMedia(room) }.apply {
+                        minHeight = dp(44)
+                    }
+                )
+                bar.addView(
+                    iconButton(
+                        "✕",
+                        s("Hapus lampiran", "Remove attachments")
+                    ) {
+                        pendingMediaList.clear()
+                        mediaProgress = ""
+                        render()
+                    }
+                )
+                composerBox.addView(bar)
+            }
+            // Compact mention chips.
             val mentionRow = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
             }
@@ -5161,88 +5451,139 @@ class MainActivity : AppCompatActivity() {
                 "@Audio", "@Branding", "@all"
             )) {
                 mentionRow.addView(
-                    smallButton(mention) {
-                        val field = messageField
-                        if (field != null) {
-                            val cur = field.text.toString()
-                            val sep = if (cur.isBlank() ||
-                                cur.endsWith(" ") || cur.endsWith("\n")
-                            ) "" else " "
-                            field.setText(cur + sep + mention + " ")
-                            field.setSelection(field.text.length)
-                            field.requestFocus()
-                        }
-                    }.apply {
+                    Button(this@MainActivity).apply {
+                        text = mention
+                        isAllCaps = false
+                        textSize = 13f
+                        setTextColor(accentCyan)
+                        background = roundedBg(fillControl, 16)
+                        minHeight = dp(36)
+                        minWidth = 0
+                        minimumWidth = 0
+                        setPadding(dp(12), 0, dp(12), 0)
                         layoutParams = LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
+                            dp(36)
                         ).apply { marginEnd = dp(6) }
+                        setOnClickListener {
+                            val field = messageField
+                            if (field != null) {
+                                val cur = field.text.toString()
+                                val sep = if (cur.isBlank() ||
+                                    cur.endsWith(" ") ||
+                                    cur.endsWith("\n")
+                                ) "" else " "
+                                field.setText(
+                                    cur + sep + mention + " "
+                                )
+                                field.setSelection(field.text.length)
+                                field.requestFocus()
+                            }
+                        }
                     }
                 )
             }
-            content.addView(
+            composerBox.addView(
                 HorizontalScrollView(this@MainActivity).apply {
                     isHorizontalScrollBarEnabled = false
                     addView(mentionRow)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
                 }
             )
-            messageField = field(
-                s("Tulis pesan di sini", "Write your message here"),
-                room.draft,
-                android.text.InputType.TYPE_CLASS_TEXT or
-                    android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                    android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
-                minL = 3, maxL = 8
+            val hint = when {
+                room.closed -> s(
+                    "🔒 Room ditutup — pesan baru ditolak sampai pemilik membuka lagi.",
+                    "🔒 Room closed — new messages are rejected until the owner reopens it."
+                )
+                room.myRole == "observer" -> s(
+                    "👁 Kamu pengamat: bisa membaca, tidak bisa kirim.",
+                    "👁 You are an observer: read only."
+                )
+                else -> ""
+            }
+            if (hint.isNotEmpty()) {
+                composerBox.addView(
+                    wrapLabel(hint, size = 13f)
+                )
+            }
+            val composerRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.BOTTOM
+            }
+            composerRow.addView(
+                iconButton(
+                    "＋",
+                    s(
+                        "Template & lampiran",
+                        "Templates & attachments"
+                    )
+                ) { composerPlusMenu(room) }.apply {
+                    (layoutParams as LinearLayout.LayoutParams)
+                        .marginStart = 0
+                }
             )
+            messageField = EditText(this@MainActivity).apply {
+                hint = s("Pesan…", "Message…")
+                setText(room.draft)
+                if (room.draft.isNotEmpty()) {
+                    setSelection(room.draft.length)
+                }
+                inputType =
+                    android.text.InputType.TYPE_CLASS_TEXT or
+                        android.text.InputType
+                            .TYPE_TEXT_FLAG_MULTI_LINE or
+                        android.text.InputType
+                            .TYPE_TEXT_FLAG_CAP_SENTENCES
+                minLines = 1
+                maxLines = 4
+                textSize = 16f
+                setTextColor(ink)
+                setHintTextColor(inkSecondary)
+                background = roundedBg(fillControl, 24)
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                ).apply { marginStart = dp(6) }
+            }
             messageField?.let { installRoomPaste(it) }
-            content.addView(messageField)
-            content.addView(
-                fullButton(
-                    s("Kirim ke room", "Send to room"), primary = true
+            composerRow.addView(messageField)
+            composerRow.addView(
+                iconButton(
+                    "➤", s("Kirim", "Send"), primary = true
                 ) { sendMessage(room) }
             )
+            composerBox.addView(composerRow)
+            content.addView(composerBox)
+        }
+
+        /**
+         * Manage panel: members, invite tools, export/import,
+         * tasks, relay mode, room management. Reached from the
+         * chat header (👥 / ⋮ / title tap), never blocking chat.
+         */
+        private fun renderManage(room: SavedRoom) {
             content.addView(
-                fullButton(
-                    s(
-                        "📎 Lampirkan file (bisa pilih banyak)",
-                        "📎 Attach files (pick many at once)"
-                    )
-                ) {
-                    // Observer/closed: say so BEFORE the picker,
-                    // not after the user picked files.
-                    if (!canAttachMedia(room)) return@fullButton
-                    try {
-                        roomMediaLauncher.launch(arrayOf("*/*"))
-                    } catch (e: Exception) {
-                        setStatus(
-                            s(
-                                "✗ Pemilih file tidak bisa dibuka di HP ini.",
-                                "✗ The file picker cannot be opened on this phone."
-                            ),
-                            error = true
-                        )
-                    }
+                fullButton(s("← Kembali ke chat", "← Back to chat")) {
+                    captureDrafts()
+                    detailPanel = "chat"
+                    render()
                 }
             )
+            content.addView(pageTitle(room.displayTitle()))
+            headerBox = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            content.addView(headerBox)
+            renderHeader(room)
+            content.addView(statusBanner())
             content.addView(
-                fullButton(
-                    s(
-                        "📋 Tempel lampiran dari clipboard",
-                        "📋 Paste attachment from clipboard"
-                    )
-                ) {
-                    if (canAttachMedia(room)) {
-                        pasteAttachmentFromClipboard()
-                    }
+                fullButton(s("↻ Muat ulang room", "↻ Reload room")) {
+                    refreshDetail(room, silent = false, initial = false)
                 }
-            )
-            content.addView(
-                wrapLabel(
-                    s(
-                        "File apa pun maks 25 MB per file (gambar maks 8 MB). Pilih banyak sekaligus, atau salin gambar/file lalu tempel: tombol Tempel di atas, atau tempel langsung ke kotak pesan (keyboard yang mendukung). Hanya anggota room yang bisa melihatnya. Tempel lampiran ke halaman Muse (tab Chat) tergantung halaman itu sendiri; di room ini tempel selalu jalan lewat tombol di atas.",
-                        "Any file up to 25 MB each (images up to 8 MB). Pick many at once, or copy an image/file and paste it: the Paste button above, or paste straight into the message box (keyboards that support it). Only room members can see them. Pasting an attachment into the Muse page (Chat tab) depends on that page itself; in this room, paste always works via the button above."
-                    )
-                )
             )
             if (pendingMediaList.isNotEmpty()) {
                 val box = cardBox()
@@ -5983,69 +6324,120 @@ class MainActivity : AppCompatActivity() {
         private fun renderHeader(room: SavedRoom) {
             val box = headerBox ?: return
             box.removeAllViews()
-            val lines = StringBuilder()
-            lines.append(
-                if (room.closed) {
-                    s("🔒 Ditutup", "🔒 Closed")
-                } else {
-                    s("🟢 Terbuka", "🟢 Open")
+            box.addView(
+                TextView(this@MainActivity).apply {
+                    text = room.displayTitle()
+                    textSize = 18f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(ink)
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils
+                        .TruncateAt.END
                 }
             )
-            lines.append(" · ").append(modeLabel(room.mode))
-            if (room.myName.isNotBlank()) {
-                lines.append("\n").append(s("Kamu: ", "You: "))
-                    .append(room.myName)
-                if (room.myRole.isNotBlank()) {
-                    lines.append(" (").append(roleLabel(room.myRole))
-                        .append(")")
-                }
-            }
-            val turn = optStringAny(info, "turn", "next_turn", "turn_name")
-            val designated = optStringAny(
-                info, "designated", "designated_name"
-            )
-            if (room.mode == "chain" && turn.isNotEmpty()) {
-                lines.append("\n").append(
-                    s("Giliran kirim: $turn", "Turn to send: $turn")
-                )
-                if (turn == room.myName) {
-                    lines.append(
-                        s(" — giliranmu!", " — your turn!")
-                    )
-                }
-            }
-            if (room.mode == "single" && designated.isNotEmpty()) {
-                lines.append("\n").append(
-                    s(
-                        "Pengirim pilihan: $designated",
-                        "Chosen sender: $designated"
-                    )
-                )
-            }
-            lines.append("\n").append(room.slug)
-            // Member strip with the same honest marks as the
-            // member cards: ● listening, ◐ online only, ○ offline.
+            var memberCount = 0
+            var readyCount = 0
             val strip = StringBuilder()
             for (i in 0 until members.length()) {
                 val member = members.optJSONObject(i) ?: continue
                 if (member.optBoolean("revoked", false)) continue
                 val name = member.optString("name")
                 if (name.isEmpty()) continue
-                if (strip.isNotEmpty()) strip.append("   ")
-                strip.append(
-                    memberPresenceMark(
-                        memberPresence(
-                            member.optBoolean("online", false),
-                            member.optString("note"),
-                            lastSeenAt = member.optString("last_seen_at")
+                memberCount++
+                val kind = memberPresence(
+                    member.optBoolean("online", false),
+                    member.optString("note"),
+                    lastSeenAt = member.optString("last_seen_at")
+                )
+                if (kind == MemberPresence.READY) readyCount++
+                if (strip.isNotEmpty()) strip.append("  ")
+                strip.append(memberPresenceMark(kind))
+                    .append(" ").append(name)
+            }
+            val sub = StringBuilder()
+            if (memberCount > 0) {
+                sub.append(
+                    s(
+                        "$memberCount anggota",
+                        "$memberCount members"
+                    )
+                )
+                if (readyCount > 0) {
+                    sub.append(" · ").append(
+                        s(
+                            "$readyCount siap balas",
+                            "$readyCount ready"
                         )
                     )
-                ).append(" ").append(name)
+                }
+            } else {
+                sub.append(
+                    if (detailLoaded) {
+                        s("Belum ada anggota", "No members yet")
+                    } else {
+                        s("Memuat…", "Loading…")
+                    }
+                )
             }
-            if (strip.isNotEmpty()) {
-                lines.append("\n").append(strip)
+            sub.append(" · ").append(
+                if (room.closed) {
+                    s("🔒 Ditutup", "🔒 Closed")
+                } else {
+                    s("🟢 Terbuka", "🟢 Open")
+                }
+            )
+            if (room.mode != "parallel") {
+                sub.append(" · ").append(modeLabel(room.mode))
             }
-            box.addView(wrapLabel(lines.toString(), color = ink))
+            val turn = optStringAny(info, "turn", "next_turn", "turn_name")
+            val designated = optStringAny(
+                info, "designated", "designated_name"
+            )
+            if (room.mode == "chain" && turn.isNotEmpty()) {
+                sub.append("\n").append(
+                    s("Giliran: $turn", "Turn: $turn")
+                )
+                if (turn == room.myName) {
+                    sub.append(s(" — giliranmu!", " — your turn!"))
+                }
+            }
+            if (room.mode == "single" && designated.isNotEmpty()) {
+                sub.append("\n").append(
+                    s(
+                        "Pengirim pilihan: $designated",
+                        "Chosen sender: $designated"
+                    )
+                )
+            }
+            if (detailPanel == "manage") {
+                if (room.myName.isNotBlank()) {
+                    sub.append("\n").append(s("Kamu: ", "You: "))
+                        .append(room.myName)
+                    if (room.myRole.isNotBlank()) {
+                        sub.append(" (")
+                            .append(roleLabel(room.myRole))
+                            .append(")")
+                    }
+                }
+                sub.append("\n").append(room.slug)
+                if (strip.isNotEmpty()) {
+                    sub.append("\n").append(strip)
+                }
+            }
+            box.addView(
+                TextView(this@MainActivity).apply {
+                    text = sub.toString()
+                    textSize = 13f
+                    setTextColor(inkSecondary)
+                    maxLines = if (detailPanel == "manage") {
+                        6
+                    } else {
+                        2
+                    }
+                    ellipsize = android.text.TextUtils
+                        .TruncateAt.END
+                }
+            )
         }
 
         private fun messageTime(raw: String): String {
@@ -6067,16 +6459,88 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        /** Deterministic sender-name colour (group-chat style). */
+        private fun senderColor(name: String): Int {
+            val palette = listOf(
+                "#22D3EE", "#F472B6", "#FBBF24", "#34D399",
+                "#A78BFA", "#FB923C", "#60A5FA", "#F87171"
+            )
+            val idx = (name.hashCode() and Int.MAX_VALUE) %
+                palette.size
+            return Color.parseColor(palette[idx])
+        }
+
+        private fun messageDayLabel(raw: String): String {
+            // raw is ISO UTC; label by local calendar day.
+            return try {
+                val parser = SimpleDateFormat(
+                    "yyyy-MM-dd'T'HH:mm:ss", Locale.US
+                )
+                parser.timeZone =
+                    java.util.TimeZone.getTimeZone("UTC")
+                val date = parser.parse(raw.take(19))
+                    ?: return raw.take(10)
+                val cal = java.util.Calendar.getInstance()
+                val today = cal.get(java.util.Calendar.YEAR) to
+                    cal.get(java.util.Calendar.DAY_OF_YEAR)
+                cal.time = date
+                val that = cal.get(java.util.Calendar.YEAR) to
+                    cal.get(java.util.Calendar.DAY_OF_YEAR)
+                when {
+                    that == today -> s("Hari ini", "Today")
+                    that.first == today.first &&
+                        that.second == today.second - 1 ->
+                        s("Kemarin", "Yesterday")
+                    else -> SimpleDateFormat(
+                        "EEEE, d MMM yyyy", Locale.getDefault()
+                    ).format(date)
+                }
+            } catch (_: Exception) {
+                raw.take(10)
+            }
+        }
+
+        private fun messageClock(raw: String): String {
+            if (raw.isBlank()) return ""
+            return try {
+                val parser = SimpleDateFormat(
+                    "yyyy-MM-dd'T'HH:mm:ss", Locale.US
+                )
+                parser.timeZone =
+                    java.util.TimeZone.getTimeZone("UTC")
+                val date = parser.parse(raw.take(19))
+                if (date == null) {
+                    raw.substring(11, 16)
+                } else {
+                    SimpleDateFormat("HH:mm", Locale.getDefault())
+                        .format(date)
+                }
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
         private fun renderMessages(room: SavedRoom) {
             val box = messagesBox ?: return
             // Polling re-renders every few seconds; rebuilding the
-            // cards would restart videos/downloads, so skip when
+            // bubbles would restart videos/downloads, so skip when
             // the message set is unchanged.
-            val sig = detailLoaded.toString() + "|" + messages.joinToString(",") {
-                it.optLong("id", 0L).toString() + ":" +
-                    (parseMediaMeta(it.optJSONObject("media"))?.id ?: "")
-            }
+            val sig = detailLoaded.toString() + "|" +
+                messages.joinToString(",") {
+                    it.optLong("id", 0L).toString() + ":" +
+                        (parseMediaMeta(it.optJSONObject("media"))
+                            ?.id ?: "")
+                }
             if (sig == messagesSig && box.childCount > 0) return
+            // Stick to bottom only if the reader already is there
+            // (or first load), never yank them from history.
+            val scroll = chatScroll
+            val nearBottom = scroll == null || run {
+                val child = scroll.getChildAt(0)
+                child == null ||
+                    scroll.scrollY + scroll.height >=
+                    child.height - dp(160)
+            }
             messagesSig = sig
             box.removeAllViews()
             if (messages.isEmpty()) {
@@ -6084,43 +6548,100 @@ class MainActivity : AppCompatActivity() {
                     wrapLabel(
                         if (detailLoaded) {
                             s(
-                                "Belum ada pesan di room ini. Tulis pesan pertama di bawah.",
-                                "No messages in this room yet. Write the first one below."
+                                "Belum ada pesan. Sapa timmu di bawah 👇",
+                                "No messages yet. Say hi below 👇"
                             )
                         } else {
                             s(
-                                "Memuat pesan… (bila lama, ketuk Muat ulang room)",
-                                "Loading messages… (if it takes long, tap Reload room)"
+                                "Memuat pesan…",
+                                "Loading messages…"
                             )
                         }
-                    )
+                    ).apply { gravity = Gravity.CENTER }
                 )
                 return
             }
+            var lastDay = ""
+            var lastFrom = ""
             for (message in messages) {
                 val from = optStringAny(message, "from", "name", "sender")
                 val body = message.optString("body")
-                val card = cardBox()
-                if (from == room.myName) {
-                    card.background = roundedBg(fillControl, 14)
+                val created = message.optString("created_at")
+                val day = messageDayLabel(created)
+                if (day.isNotEmpty() && day != lastDay) {
+                    lastDay = day
+                    lastFrom = ""
+                    val sepRow = LinearLayout(this@MainActivity)
+                        .apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER
+                            layoutParams =
+                                LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams
+                                        .MATCH_PARENT,
+                                    ViewGroup.LayoutParams
+                                        .WRAP_CONTENT
+                                ).apply {
+                                    topMargin = dp(10)
+                                    bottomMargin = dp(6)
+                                }
+                        }
+                    sepRow.addView(
+                        TextView(this@MainActivity).apply {
+                            text = day
+                            textSize = 12f
+                            setTextColor(inkSecondary)
+                            background = roundedBg(fillControl, 12)
+                            setPadding(dp(12), dp(4), dp(12), dp(4))
+                        }
+                    )
+                    box.addView(sepRow)
                 }
-                val head = StringBuilder(from)
-                val time = messageTime(message.optString("created_at"))
-                if (time.isNotEmpty()) head.append(" · ").append(time)
-                if (from == room.myName) {
-                    head.append(s(" (kamu)", " (you)"))
+                val own = from == room.myName &&
+                    room.myName.isNotBlank()
+                val grouped = from == lastFrom && from.isNotEmpty()
+                lastFrom = from
+                val bubble = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = roundedBg(
+                        if (own) {
+                            Color.parseColor("#6D28D9")
+                        } else {
+                            card
+                        },
+                        18,
+                        if (own) null else hairline
+                    )
+                    setPadding(dp(12), dp(8), dp(12), dp(6))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
                 }
-                card.addView(
-                    wrapLabel(head.toString(), bold = true, color = ink)
-                )
+                if (!own && !grouped && from.isNotEmpty()) {
+                    val role = dramaRoleLabelFor(from)
+                    bubble.addView(
+                        TextView(this@MainActivity).apply {
+                            text = from + if (role != null) {
+                                "  $role"
+                            } else {
+                                ""
+                            }
+                            textSize = 13f
+                            setTypeface(typeface, Typeface.BOLD)
+                            setTextColor(senderColor(from))
+                            maxWidth = dp(300)
+                        }
+                    )
+                }
                 val replyTo = message.optLong("reply_to", 0L)
                 if (replyTo > 0L) {
                     val quoted = messages.firstOrNull {
                         it.optLong("id", 0L) == replyTo
                     }
-                    card.addView(
-                        wrapLabel(
-                            if (quoted != null) {
+                    bubble.addView(
+                        TextView(this@MainActivity).apply {
+                            text = if (quoted != null) {
                                 val qFrom = optStringAny(
                                     quoted, "from", "name", "sender"
                                 )
@@ -6133,35 +6654,151 @@ class MainActivity : AppCompatActivity() {
                                     "↩ reply to an earlier message"
                                 )
                             }
-                        )
-                    )
-                }
-                if (body.isNotEmpty()) {
-                    card.addView(
-                        wrapLabel(body, color = ink).apply {
-                            setTextIsSelectable(true)
+                            textSize = 13f
+                            setTextColor(
+                                if (own) {
+                                    Color.argb(210, 255, 255, 255)
+                                } else {
+                                    inkSecondary
+                                }
+                            )
+                            background = roundedBg(
+                                Color.argb(36, 128, 128, 160), 10
+                            )
+                            setPadding(
+                                dp(8), dp(5), dp(8), dp(5)
+                            )
+                            maxWidth = dp(300)
+                            layoutParams =
+                                LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams
+                                        .WRAP_CONTENT,
+                                    ViewGroup.LayoutParams
+                                        .WRAP_CONTENT
+                                ).apply { bottomMargin = dp(5) }
                         }
                     )
                 }
-                parseMediaMeta(message.optJSONObject("media"))?.let { meta ->
-                    renderMediaInCard(room, meta, card)
+                if (body.isNotEmpty()) {
+                    bubble.addView(
+                        TextView(this@MainActivity).apply {
+                            text = body
+                            textSize = 16f
+                            setTextColor(
+                                if (own) Color.WHITE else ink
+                            )
+                            setTextIsSelectable(true)
+                            maxWidth = dp(300)
+                        }
+                    )
+                }
+                parseMediaMeta(message.optJSONObject("media"))
+                    ?.let { meta ->
+                        renderMediaInCard(room, meta, bubble)
+                    }
+                val clock = messageClock(created)
+                if (clock.isNotEmpty()) {
+                    bubble.addView(
+                        TextView(this@MainActivity).apply {
+                            text = clock + if (own) " ✓✓" else ""
+                            textSize = 11f
+                            gravity = Gravity.END
+                            setTextColor(
+                                if (own) {
+                                    Color.argb(190, 255, 255, 255)
+                                } else {
+                                    inkSecondary
+                                }
+                            )
+                            layoutParams =
+                                LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams
+                                        .MATCH_PARENT,
+                                    ViewGroup.LayoutParams
+                                        .WRAP_CONTENT
+                                )
+                        }
+                    )
                 }
                 val msgId = message.optLong("id", 0L)
-                if (msgId > 0L && !room.closed &&
+                val canReply = msgId > 0L && !room.closed &&
                     room.myRole != "observer"
-                ) {
-                    card.addView(
-                        smallButton(s("Balas", "Reply")) {
+                if (canReply) {
+                    val doReply = {
+                        captureDrafts()
+                        replyToId = msgId
+                        replyToFrom = from
+                        replyToExcerpt =
+                            quoteExcerpt(body.ifEmpty { "📎" })
+                        render()
+                        messageField?.requestFocus()
+                    }
+                    bubble.isLongClickable = true
+                    bubble.setOnLongClickListener {
+                        doReply()
+                        true
+                    }
+                    bubble.contentDescription = s(
+                        "Pesan dari $from. Tahan untuk membalas.",
+                        "Message from $from. Long-press to reply."
+                    )
+                }
+                val row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = if (own) {
+                        Gravity.END or Gravity.BOTTOM
+                    } else {
+                        Gravity.START or Gravity.BOTTOM
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        topMargin = if (grouped) dp(2) else dp(8)
+                    }
+                }
+                val replyBtn = if (canReply) {
+                    Button(this@MainActivity).apply {
+                        text = "↩"
+                        contentDescription =
+                            s("Balas pesan ini", "Reply to this message")
+                        isAllCaps = false
+                        textSize = 14f
+                        setTextColor(inkSecondary)
+                        background = roundedBg(
+                            Color.TRANSPARENT, 16
+                        )
+                        minWidth = dp(36)
+                        minimumWidth = dp(36)
+                        minHeight = dp(36)
+                        setPadding(0, 0, 0, 0)
+                        layoutParams = LinearLayout.LayoutParams(
+                            dp(36), dp(36)
+                        )
+                        setOnClickListener {
                             captureDrafts()
                             replyToId = msgId
                             replyToFrom = from
                             replyToExcerpt =
                                 quoteExcerpt(body.ifEmpty { "📎" })
                             render()
+                            messageField?.requestFocus()
                         }
-                    )
+                    }
+                } else {
+                    null
                 }
-                box.addView(card)
+                if (own) {
+                    replyBtn?.let { row.addView(it) }
+                    row.addView(bubble)
+                } else {
+                    row.addView(bubble)
+                    replyBtn?.let { row.addView(it) }
+                }
+                box.addView(row)
+            }
+            if (nearBottom && scroll != null) {
+                scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
             }
         }
 
