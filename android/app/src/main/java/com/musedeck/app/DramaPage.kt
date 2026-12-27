@@ -37,7 +37,8 @@ class DramaPage(
     private val context: Context,
     private val store: Store,
     private val onOpenChat: () -> Unit,
-    private val onOpenAccounts: () -> Unit
+    private val onOpenAccounts: () -> Unit,
+    private val onOpenGroupRoom: () -> Unit = {}
 ) {
     private val prefs =
         context.getSharedPreferences("timdrama", Context.MODE_PRIVATE)
@@ -280,6 +281,7 @@ class DramaPage(
     private fun rebuild() {
         content.removeAllViews()
         content.addView(headerCard())
+        content.addView(groupRoomCard())
         content.addView(rolesCard())
         content.addView(episodeCard())
         content.addView(broadcastCard())
@@ -320,6 +322,35 @@ class DramaPage(
                 button("Kelola Akun") { onOpenAccounts() }
             )
         )
+        return c
+    }
+
+
+    private fun groupRoomCard(): View {
+        val c = card()
+        c.addView(sectionTitle("👥 RUANG GRUP TIM"))
+        c.addView(text(
+            "Ruang chat grup beneran buat Director + 5 peran Muse. " +
+            "Buat room baru atau gabung pakai link undangan, lihat " +
+            "anggota + status siap balas, kirim pesan, dan mention " +
+            "@Manager @Naskah @Produksi @Audio @Branding @all.",
+            14f
+        ))
+        val assigned = roleAssignments()
+        val lines = roles.map { role ->
+            val accId = assigned.optString(role.key)
+            val acc = accounts.firstOrNull { it.id == accId }
+            "• ${role.title}" + if (acc != null) " → ${acc.name}" else " → belum ditugaskan"
+        }
+        c.addView(text(lines.joinToString("\n"), 13f, color = MUTED))
+        c.addView(text(
+            "Catatan: akun Muse membalas di room sesudah setup agen " +
+            "di dalam room ditempel sekali ke akun itu (tombol setup " +
+            "di halaman room). Tanpa setup, room tetap jalan sebagai " +
+            "chat grup biasa.",
+            13f, color = MUTED
+        ))
+        c.addView(button("👥 Buka Ruang Grup", primary = true) { onOpenGroupRoom() })
         return c
     }
 

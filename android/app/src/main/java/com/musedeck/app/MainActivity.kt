@@ -1564,7 +1564,7 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             )
         }
-        dramaPage = DramaPage(this, store, { showTab(DeckTab.CHAT) }, { showTab(DeckTab.ACCOUNTS) })
+        dramaPage = DramaPage(this, store, { showTab(DeckTab.CHAT) }, { showTab(DeckTab.ACCOUNTS) }, { roomBroadcastDialog() })
         chatPage = buildChatPage()
         accountsPage = buildHubSheet()
         projectsPage = buildProjectsPage()
@@ -2801,8 +2801,8 @@ class MainActivity : AppCompatActivity() {
                 "VPN, download, and agent notifications"
             ) to { notificationsDialog() },
             s(
-                "Room & broadcast (chat room + kirim ke semua akun)",
-                "Room & broadcast (room chat + send to all accounts)"
+                "👥 Ruang Grup & broadcast (chat grup + kirim ke semua akun)",
+                "👥 Group Room & broadcast (group chat + send to all accounts)"
             ) to { roomBroadcastDialog() },
             s("Ulangi tour", "Replay the tour") to {
                 showTourReplay()
@@ -5082,6 +5082,48 @@ class MainActivity : AppCompatActivity() {
                 )
                 content.addView(chip)
             }
+            // Drama role mention chips: insert @Role into composer.
+            content.addView(
+                wrapLabel(
+                    s(
+                        "Mention peran tim drama:",
+                        "Mention a drama team role:"
+                    )
+                )
+            )
+            val mentionRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            for (mention in listOf(
+                "@Manager", "@Naskah", "@Produksi",
+                "@Audio", "@Branding", "@all"
+            )) {
+                mentionRow.addView(
+                    smallButton(mention) {
+                        val field = messageField
+                        if (field != null) {
+                            val cur = field.text.toString()
+                            val sep = if (cur.isBlank() ||
+                                cur.endsWith(" ") || cur.endsWith("\n")
+                            ) "" else " "
+                            field.setText(cur + sep + mention + " ")
+                            field.setSelection(field.text.length)
+                            field.requestFocus()
+                        }
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { marginEnd = dp(6) }
+                    }
+                )
+            }
+            content.addView(
+                HorizontalScrollView(this@MainActivity).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(mentionRow)
+                }
+            )
             messageField = field(
                 s("Tulis pesan di sini", "Write your message here"),
                 room.draft,
@@ -6061,6 +6103,35 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+
+        /** Drama role label when member name matches assigned account. */
+        private fun dramaRoleLabelFor(memberName: String): String? {
+            return try {
+                val prefs = getSharedPreferences("timdrama", MODE_PRIVATE)
+                val obj = org.json.JSONObject(
+                    prefs.getString("role_assignments", "{}") ?: "{}"
+                )
+                val labels = mapOf(
+                    "manager" to "🎬 Manager",
+                    "naskah" to "🎬 Riset & Naskah",
+                    "video" to "🎬 Produksi Video",
+                    "audio" to "🎬 Audio & Musik",
+                    "branding" to "🎬 Branding & Publikasi"
+                )
+                val accs = store.loadAccounts()
+                for ((key, label) in labels) {
+                    val accId = obj.optString(key)
+                    val acc = accs.firstOrNull { it.id == accId }
+                    if (acc != null && acc.name.equals(memberName, true)) {
+                        return label
+                    }
+                }
+                null
+            } catch (_: Exception) {
+                null
+            }
+        }
+
         private fun renderMembers(room: SavedRoom) {
             val box = membersBox ?: return
             box.removeAllViews()
@@ -6109,6 +6180,10 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
                 val meta = StringBuilder(roleLabel(role))
+                if (role == "owner") {
+                    meta.append(s(" · 👑 Director", " · 👑 Director"))
+                }
+                dramaRoleLabelFor(name)?.let { meta.append(" · ").append(it) }
                 meta.append(" · ").append(
                     when (kind) {
                         MemberPresence.READY ->
