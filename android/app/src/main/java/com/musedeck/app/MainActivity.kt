@@ -5061,41 +5061,34 @@ class MainActivity : AppCompatActivity() {
         // does not, and the protocol caps agent posts since the
         // last owner message, so loops cannot run away.
 
-        private class DramaRole(
-            val key: String,
-            val short: String,
-            val label: String,
-            val brief: String
-        )
-
         private val dramaRoles = listOf(
-            DramaRole(
+            DramaRoleDef(
                 "manager", "Manager", "🎬 Manager",
                 "Kamu Manager tim drama short. Bagi tugas, jaga " +
                     "konsistensi cerita, QC hasil tim, laporkan " +
                     "status episode ke Director."
             ),
-            DramaRole(
+            DramaRoleDef(
                 "naskah", "Naskah", "🎬 Riset & Naskah",
                 "Kamu penulis drama short berkelanjutan. Tulis " +
                     "naskah episode 45-60 detik: hook 3 detik " +
                     "pertama, konflik naik, ending cliffhanger, " +
                     "tokoh/kostum konsisten dengan series bible."
             ),
-            DramaRole(
+            DramaRoleDef(
                 "video", "Produksi", "🎬 Produksi Video",
                 "Kamu produser video drama short. Ubah naskah " +
                     "jadi prompt adegan Flow/Omni 15 detik " +
                     "portrait orang realistis, wajah/kostum/" +
                     "lokasi konsisten, catat kredit Flow."
             ),
-            DramaRole(
+            DramaRoleDef(
                 "audio", "Audio", "🎬 Audio & Musik",
                 "Kamu penata audio drama short. Siapkan dialog/" +
                     "voice over Bahasa Indonesia natural, musik " +
                     "tegang, sound effect per adegan 15 detik."
             ),
-            DramaRole(
+            DramaRoleDef(
                 "branding", "Branding", "🎬 Branding & Publikasi",
                 "Kamu branding & publikasi drama short. Buat " +
                     "judul cliffhanger, konsep thumbnail terbaca " +
@@ -5131,7 +5124,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         private fun roleSetupText(
-            role: DramaRole,
+            role: DramaRoleDef,
             link: String
         ): String {
             return setupTextBoth(role.short, link) + "\n" + s(
@@ -5159,7 +5152,7 @@ class MainActivity : AppCompatActivity() {
         private fun deliverSetupToAccount(
             account: Account,
             text: String,
-            role: DramaRole
+            role: DramaRoleDef
         ) {
             copyToClipboard(
                 text,
@@ -5222,7 +5215,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        private fun activateRoleAi(room: SavedRoom, role: DramaRole) {
+        private fun activateRoleAi(room: SavedRoom, role: DramaRoleDef) {
             val account = assignedAccount(role.key)
             if (account == null) {
                 announce(
@@ -5979,7 +5972,7 @@ class MainActivity : AppCompatActivity() {
                 }
             )
             messageField = EditText(this@MainActivity).apply {
-                hint = s("Pesan…", "Message…")
+                setHint(s("Pesan…", "Message…"))
                 setText(room.draft)
                 if (room.draft.isNotEmpty()) {
                     setSelection(room.draft.length)
@@ -20756,3 +20749,13 @@ class MainActivity : AppCompatActivity() {
         )
     }
 }
+
+
+/** Drama team role for AI room activation (top-level: nested
+ * classes are prohibited inside the inner RoomPage class). */
+private class DramaRoleDef(
+    val key: String,
+    val short: String,
+    val label: String,
+    val brief: String
+)
