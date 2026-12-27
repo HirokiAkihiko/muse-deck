@@ -3080,6 +3080,10 @@ class MainActivity : AppCompatActivity() {
         roomJson.put("url", roomPrefs.getString("url", "").orEmpty())
         roomJson.put("anon", roomPrefs.getString("anon", "").orEmpty())
         roomJson.put("draft", roomPrefs.getString("draft", "").orEmpty())
+        roomJson.put(
+            "aiActivated",
+            roomPrefs.getString("ai_activated", "{}").orEmpty()
+        )
         val roomsEnc = roomPrefs.getString("rooms_json_enc", null)
         val roomsPlain = when {
             !roomsEnc.isNullOrBlank() -> try {
@@ -3324,6 +3328,10 @@ class MainActivity : AppCompatActivity() {
             .putString("url", room.optString("url", ""))
             .putString("anon", room.optString("anon", ""))
             .putString("draft", room.optString("draft", ""))
+            .putString(
+                "ai_activated",
+                room.optString("aiActivated", "{}").ifBlank { "{}" }
+            )
             .putString(
                 "rooms_json_enc",
                 store.encryptSecret(
@@ -5699,6 +5707,45 @@ class MainActivity : AppCompatActivity() {
             return null
         }
 
+        // Aktivasi AI persisten per room+peran: sekali setup
+        // terkirim / agen membalas, statusnya Aktif selamanya
+        // di HP ini — presence offline tidak mengembalikannya
+        // jadi "belum aktif" saat keluar-masuk room.
+        private fun roleActivatedPersisted(
+            room: SavedRoom, roleShort: String
+        ): Boolean = try {
+            JSONObject(
+                prefs.getString("ai_activated", "{}") ?: "{}"
+            ).has("${room.slug}|$roleShort")
+        } catch (_: Exception) {
+            false
+        }
+
+        private fun markRoleActivated(
+            room: SavedRoom, roleShort: String
+        ) {
+            try {
+                val obj = JSONObject(
+                    prefs.getString("ai_activated", "{}") ?: "{}"
+                )
+                val key = "${room.slug}|$roleShort"
+                if (!obj.has(key)) {
+                    obj.put(key, System.currentTimeMillis())
+                    prefs.edit()
+                        .putString("ai_activated", obj.toString())
+                        .apply()
+                }
+            } catch (_: Exception) {
+                // Gagal simpan tidak boleh menggagalkan aktivasi.
+            }
+        }
+
+        private fun roleHasReplied(roleShort: String): Boolean =
+            messages.any {
+                optStringAny(it, "from", "name", "sender")
+                    .equals(roleShort, true)
+            }
+
         private fun roleSetupText(
             role: DramaRoleDef,
             link: String
@@ -5726,6 +5773,7 @@ class MainActivity : AppCompatActivity() {
          * is also on the clipboard as the manual fallback.
          */
         private fun deliverSetupToAccount(
+            room: SavedRoom,
             account: Account,
             text: String,
             role: DramaRoleDef
@@ -5762,6 +5810,7 @@ class MainActivity : AppCompatActivity() {
             ) { value ->
                 when {
                     value != null && value.contains("ok") -> {
+                        markRoleActivated(room, role.short)
                         toast(
                             s(
                                 "Teks setup @${role.short} sudah terisi di chat ${account.name} — periksa lalu ketuk Kirim sekali. Sesudah itu dia balas sendiri di grup.",
@@ -5813,7 +5862,7 @@ class MainActivity : AppCompatActivity() {
                     room.title
                 )
                 deliverSetupToAccount(
-                    account, roleSetupText(role, link), role
+                    room, account, roleSetupText(role, link), role
                 )
                 return
             }
@@ -5856,7 +5905,7 @@ class MainActivity : AppCompatActivity() {
                     )
                     refreshDetail(room, silent = true, initial = false)
                     deliverSetupToAccount(
-                        account, roleSetupText(role, link), role
+                        room, account, roleSetupText(role, link), role
                     )
                 } else if (code in 200..299) {
                     announce(
@@ -5900,30 +5949,47 @@ class MainActivity : AppCompatActivity() {
                         lastSeenAt = it.optString("last_seen_at")
                     )
                 }
-                val status = when {
-                    account == null -> s(
+                // Presence siap/cek berkala atau balasan yang
+                // pernah masuk = bukti aktivasi: simpan persisten
+                // supaya status tidak mundur saat re-entry.
+                if (kind == MemberPresence.READY ||
+                    kind == MemberPresence.POLLING ||
+                    roleHasReplied(role.short)
+                ) {
+                    markRoleActivated(room, role.short)
+                }
+                val activation = aiActivationStatus(
+                    assigned = account != null,
+                    memberExists = member != null,
+                    presence = kind,
+                    persistedActivated =
+                        roleActivatedPersisted(room, role.short),
+                    hasReplied = roleHasReplied(role.short)
+                )
+                val status = when (activation) {
+                    AiActivation.NOT_ASSIGNED -> s(
                         "belum ditugaskan ke akun (tab Drama)",
                         "not assigned to an account (Drama tab)"
                     )
-                    member == null -> s(
-                        "akun ${account.name} · belum aktif",
-                        "account ${account.name} · not active yet"
+                    AiActivation.NOT_ACTIVATED -> s(
+                        "akun ${account?.name} · belum aktif",
+                        "account ${account?.name} · not active yet"
                     )
-                    kind == MemberPresence.READY -> s(
-                        "akun ${account.name} · ● siap balas",
-                        "account ${account.name} · ● ready to reply"
+                    AiActivation.MEMBER_NO_SETUP -> s(
+                        "akun ${account?.name} · anggota ada, setup belum terkirim",
+                        "account ${account?.name} · member exists, setup not sent yet"
                     )
-                    kind == MemberPresence.POLLING -> s(
-                        "akun ${account.name} · ◔ cek berkala (balas ≤1 menit)",
-                        "account ${account.name} · ◔ periodic check (replies ≤1 min)"
+                    AiActivation.ACTIVE_READY -> s(
+                        "akun ${account?.name} · ✅ Aktif · ● siap balas",
+                        "account ${account?.name} · ✅ Active · ● ready to reply"
                     )
-                    kind == MemberPresence.LISTENING -> s(
-                        "akun ${account.name} · ◑ mendengarkan, setup belum selesai",
-                        "account ${account.name} · ◑ listening, setup not finished"
+                    AiActivation.ACTIVE_POLLING -> s(
+                        "akun ${account?.name} · ✅ Aktif · ◔ cek berkala (balas ≤1 menit)",
+                        "account ${account?.name} · ✅ Active · ◔ periodic check (replies ≤1 min)"
                     )
-                    else -> s(
-                        "akun ${account.name} · ○ offline — kirim ulang setup",
-                        "account ${account.name} · ○ offline — resend setup"
+                    AiActivation.ACTIVE_OFFLINE -> s(
+                        "akun ${account?.name} · ✅ Aktif · ○ sedang offline (standby kedaluwarsa, mention untuk membangunkan)",
+                        "account ${account?.name} · ✅ Active · ○ currently offline (standby expired, mention to wake)"
                     )
                 }
                 val card = cardBox()
@@ -5936,14 +6002,14 @@ class MainActivity : AppCompatActivity() {
                 card.addView(wrapLabel(status))
                 card.addView(
                     fullButton(
-                        when {
-                            kind == MemberPresence.READY ||
-                                kind == MemberPresence.POLLING ->
-                                s(
-                                    "Kirim ulang setup @${role.short}",
-                                    "Resend @${role.short} setup"
-                                )
-                            member != null -> s(
+                        when (activation) {
+                            AiActivation.ACTIVE_READY,
+                            AiActivation.ACTIVE_POLLING,
+                            AiActivation.ACTIVE_OFFLINE -> s(
+                                "Kirim ulang setup @${role.short}",
+                                "Resend @${role.short} setup"
+                            )
+                            AiActivation.MEMBER_NO_SETUP -> s(
                                 "⚡ Aktifkan @${role.short} (kirim setup)",
                                 "⚡ Activate @${role.short} (send setup)"
                             )
@@ -5952,7 +6018,9 @@ class MainActivity : AppCompatActivity() {
                                 "⚡ Activate @${role.short}"
                             )
                         },
-                        primary = member == null
+                        primary =
+                            activation == AiActivation.NOT_ACTIVATED ||
+                                activation == AiActivation.MEMBER_NO_SETUP
                     ) { activateRoleAi(room, role) }
                 )
                 content.addView(card)
@@ -5970,7 +6038,10 @@ class MainActivity : AppCompatActivity() {
                         it.optLong("id", 0L) > pendingAiBaseline
                 }
             }
-            replied.forEach { pendingAi.remove(it) }
+            replied.forEach { name ->
+                pendingAi.remove(name)
+                currentRoom()?.let { markRoleActivated(it, name) }
+            }
             val now = System.currentTimeMillis()
             val expired = pendingAi.filterValues { it < now }.keys
                 .toList()

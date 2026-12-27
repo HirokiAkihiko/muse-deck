@@ -849,3 +849,48 @@ class RoomchatTest {
         )
     }
 }
+
+class AiActivationTest {
+    @org.junit.Test
+    fun activatedStaysActiveWhenOffline() {
+        // Regression: Manager activated + replied, then user
+        // left and re-entered the room while the agent was
+        // offline; UI must not say "belum aktif" again.
+        org.junit.Assert.assertEquals(
+            AiActivation.ACTIVE_OFFLINE,
+            aiActivationStatus(
+                assigned = true, memberExists = true,
+                presence = MemberPresence.OFFLINE,
+                persistedActivated = true, hasReplied = true
+            )
+        )
+        org.junit.Assert.assertEquals(
+            AiActivation.ACTIVE_OFFLINE,
+            aiActivationStatus(
+                assigned = true, memberExists = true,
+                presence = MemberPresence.OFFLINE,
+                persistedActivated = false, hasReplied = true
+            )
+        )
+    }
+
+    @org.junit.Test
+    fun neverActivatedStates() {
+        org.junit.Assert.assertEquals(
+            AiActivation.NOT_ACTIVATED,
+            aiActivationStatus(true, false, null, false, false)
+        )
+        org.junit.Assert.assertEquals(
+            AiActivation.MEMBER_NO_SETUP,
+            aiActivationStatus(
+                true, true, MemberPresence.OFFLINE, false, false
+            )
+        )
+        org.junit.Assert.assertEquals(
+            AiActivation.ACTIVE_READY,
+            aiActivationStatus(
+                true, true, MemberPresence.READY, false, false
+            )
+        )
+    }
+}

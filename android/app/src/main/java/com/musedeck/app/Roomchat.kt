@@ -1585,3 +1585,37 @@ fun effectiveMediaMime(mime: String, name: String): String {
         else -> "application/octet-stream"
     }
 }
+
+/**
+ * Status aktivasi AI peran di room. Aktivasi adalah fakta
+ * persisten (setup pernah terkirim / agen pernah membalas),
+ * BUKAN presence sesaat: standby yang kedaluwarsa atau agen
+ * offline tidak boleh tampil "belum aktif" lagi sesudah user
+ * keluar-masuk room. Presence hanya detail kecepatan balas.
+ */
+enum class AiActivation {
+    NOT_ASSIGNED, NOT_ACTIVATED, MEMBER_NO_SETUP,
+    ACTIVE_READY, ACTIVE_POLLING, ACTIVE_OFFLINE
+}
+
+fun aiActivationStatus(
+    assigned: Boolean,
+    memberExists: Boolean,
+    presence: MemberPresence?,
+    persistedActivated: Boolean,
+    hasReplied: Boolean
+): AiActivation {
+    if (!assigned) return AiActivation.NOT_ASSIGNED
+    val activated = persistedActivated || hasReplied ||
+        presence == MemberPresence.READY ||
+        presence == MemberPresence.POLLING
+    return when {
+        activated && presence == MemberPresence.READY ->
+            AiActivation.ACTIVE_READY
+        activated && presence == MemberPresence.POLLING ->
+            AiActivation.ACTIVE_POLLING
+        activated -> AiActivation.ACTIVE_OFFLINE
+        memberExists -> AiActivation.MEMBER_NO_SETUP
+        else -> AiActivation.NOT_ACTIVATED
+    }
+}
