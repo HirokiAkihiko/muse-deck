@@ -5412,14 +5412,14 @@ class MainActivity : AppCompatActivity() {
                 view.visibility = View.GONE
             } else {
                 view.visibility = View.VISIBLE
-                view.text = s(
-                    "⏳ " + pendingAi.keys.joinToString(", ") {
-                        "@$it"
-                    } + " sedang bekerja…",
-                    "⏳ " + pendingAi.keys.joinToString(", ") {
-                        "@$it"
-                    } + " working…"
+                val names = pendingAi.keys.joinToString(", ") {
+                    "@$it"
+                }
+                val line = s(
+                    "⏳ $names sedang bekerja…",
+                    "⏳ $names working…"
                 )
+                view.text = line
             }
         }
 
@@ -5919,9 +5919,8 @@ class MainActivity : AppCompatActivity() {
                                     cur.endsWith(" ") ||
                                     cur.endsWith("\n")
                                 ) "" else " "
-                                field.setText(
-                                    cur + sep + mention + " "
-                                )
+                                val filled = cur + sep + mention + " "
+                                field.setText(filled)
                                 field.setSelection(field.text.length)
                                 field.requestFocus()
                             }
@@ -7070,10 +7069,10 @@ class MainActivity : AppCompatActivity() {
                     val role = dramaRoleLabelFor(from)
                     bubble.addView(
                         TextView(this@MainActivity).apply {
-                            text = from + if (role != null) {
-                                "  $role"
+                            text = if (role != null) {
+                                "$from  $role"
                             } else {
-                                ""
+                                from
                             }
                             textSize = 13f
                             setTypeface(typeface, Typeface.BOLD)
@@ -7087,21 +7086,22 @@ class MainActivity : AppCompatActivity() {
                     val quoted = messages.firstOrNull {
                         it.optLong("id", 0L) == replyTo
                     }
+                    val quoteLine = if (quoted != null) {
+                        val qFrom = optStringAny(
+                            quoted, "from", "name", "sender"
+                        )
+                        val qBody = quoted.optString("body")
+                            .ifEmpty { "📎" }
+                        "↩ $qFrom: ${quoteExcerpt(qBody)}"
+                    } else {
+                        s(
+                            "↩ balasan untuk pesan sebelumnya",
+                            "↩ reply to an earlier message"
+                        )
+                    }
                     bubble.addView(
                         TextView(this@MainActivity).apply {
-                            text = if (quoted != null) {
-                                val qFrom = optStringAny(
-                                    quoted, "from", "name", "sender"
-                                )
-                                val qBody = quoted.optString("body")
-                                    .ifEmpty { "📎" }
-                                "↩ $qFrom: ${quoteExcerpt(qBody)}"
-                            } else {
-                                s(
-                                    "↩ balasan untuk pesan sebelumnya",
-                                    "↩ reply to an earlier message"
-                                )
-                            }
+                            text = quoteLine
                             textSize = 13f
                             setTextColor(
                                 if (own) {
@@ -7148,7 +7148,7 @@ class MainActivity : AppCompatActivity() {
                 if (clock.isNotEmpty()) {
                     bubble.addView(
                         TextView(this@MainActivity).apply {
-                            text = clock + if (own) " ✓✓" else ""
+                            text = if (own) "$clock ✓✓" else clock""
                             textSize = 11f
                             gravity = Gravity.END
                             setTextColor(
