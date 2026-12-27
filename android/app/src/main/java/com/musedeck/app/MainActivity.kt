@@ -3511,9 +3511,16 @@ class MainActivity : AppCompatActivity() {
         // own sends create entries (agents never trigger the
         // typing line, and the agent protocol itself stops
         // agent-to-agent loops), one entry per member per send.
-        private val pendingAi = mutableMapOf<String, Long>()
-        private var pendingAiBaseline: Long = 0L
+        // Pending mention persisten (prefs "pending_ai_work"):
+        // kunci "slug|Peran" -> sejak kapan + baseline pesan.
+        // Bertahan keluar-masuk room dan restart app, dibersihkan
+        // saat peran itu membalas sesudah baseline.
+        private val pendingWork: MutableMap<String, PendingWork> =
+            pendingWorkFromJson(prefs.getString("pending_ai_work", null))
+        private val lateAnnounced = mutableSetOf<String>()
         private var typingView: TextView? = null
+        private var progressBox: LinearLayout? = null
+        private var progressExpanded: Boolean = true
 
         private var openSlug: String? = null
         private var statusMsg: String = ""
@@ -6082,23 +6089,454 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        /** Typing/working line for mentioned AI members. */
-        private fun updateTypingLine() {
-            val view = typingView ?: return
-            // Replies that already landed clear their entry.
-            val replied = pendingAi.keys.filter { name ->
-                messages.any {
-                    optStringAny(it, "from", "name", "sender")
-                        .equals(name, true) &&
-                        it.optLong("id", 0L) > pendingAiBaseline
+        private fun savePendingWork() {
+            prefs.edit()
+                .putString(
+                    "pending_ai_work", pendingWorkToJson(pendingWork)
+                )
+                .apply()
+        }
+
+        /** Waktu balasan terakhir peran (ms), dari pesan room. */
+        private fun lastReplyMs(roleShort: String): Long? {
+            var best: Long? = null
+            for (message in messages) {
+                val from = optStringAny(message, "from", "name", "sender")
+                if (!from.equals(roleShort, true)) continue
+                val raw = message.optString("created_at")
+                if (raw.length < 19) continue
+                try {
+                    val parser = SimpleDateFormat(
+                        "yyyy-MM-dd'T'HH:mm:ss", Locale.US
+                    )
+                    parser.timeZone =
+                        java.util.TimeZone.getTimeZone("UTC")
+                    val ms = parser.parse(raw.take(19))?.time
+                        ?: continue
+                    if (best == null || ms > best) best = ms
+                } catch (_: Exception) {
+                    // Abaikan timestamp rusak.
                 }
             }
-            replied.forEach { name ->
-                pendingAi.remove(name)
-                // Balasan anggota lama sesudah ganti akun tidak
-                // mengaktifkan akun baru: hanya perbarui ikatan
-                // kalau aktivasi memang milik akun sekarang.
-                val room = currentRoom()
+            return best
+        }
+
+        private fun clockLabel(ms: Long): String =
+            SimpleDateFormat("HH:mm", Locale.getDefault())
+                .format(java.util.Date(ms))
+
+        /**
+         * Strip progres di bawah header grup: persen episode,
+         * bar tahap (ketuk tahap untuk ubah + sinkron ke tugas
+         * room), dan status kerja tiap peran. Ini jawaban
+         * "timnya kerja atau tidak, progresnya sampai mana".
+         */
+        private fun renderProgress(room: SavedRoom) {
+            val box = progressBox ?: return
+            box.removeAllViews()
+            val dramaPrefs = getSharedPreferences(
+                "timdrama", MODE_PRIVATE
+            )
+            val localJson = try {
+                JSONObject(
+                    dramaPrefs.getString("episode_stages", "{}")
+                        ?: "{}"
+                )
+            } catch (_: Exception) {
+                JSONObject()
+            }
+            val local = EPISODE_STAGES.associateWith {
+                localJson.optInt(it, 0)
+            }
+            val taskPairs = mutableListOf<Pair<String, String>>()
+            var latestTaskUpdate = ""
+            for (i in 0 until tasks.length()) {
+                val task = tasks.optJSONObject(i) ?: continue
+                val title = task.optString("title")
+                if (stageFromTaskTitle(title) != null) {
+                    taskPairs.add(
+                        title to task.optString("status")
+                            .ifBlank { "open" }
+                    )
+                    val upd = task.optString("updated_at")
+                    if (upd > latestTaskUpdate) latestTaskUpdate = upd
+                }
+            }
+            val states = mergedStageStates(local, taskPairs)
+            val progress = episodeProgress(states)
+            val episodeTitle =
+                dramaPrefs.getString("episode_title", "") ?: ""
+            val updatedAt = dramaPrefs.getLong(
+                "episode_updated_at", 0L
+            )
+            val titleLine = StringBuilder()
+            titleLine.append(
+                s("📊 Progres", "📊 Progress")
+            ).append(" ${progress.percent}%")
+            if (episodeTitle.isNotBlank()) {
+                titleLine.append(" · ").append(episodeTitle)
+            }
+            titleLine.append(" · ").append(
+                progress.currentStage?.let {
+                    s("sekarang: $it", "now: $it")
+                } ?: s("semua selesai 🎉", "all done 🎉")
+            )
+            val headRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            headRow.addView(
+                wrapLabel(
+                    titleLine.toString(), size = 14f,
+                    bold = true, color = ink
+                ).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                    )
+                }
+            )
+            headRow.addView(
+                smallButton(
+                    if (progressExpanded) {
+                        s("Sembunyikan ▴", "Hide ▴")
+                    } else {
+                        s("Lihat ▾", "Show ▾")
+                    }
+                ) {
+                    progressExpanded = !progressExpanded
+                    renderProgress(room)
+                }
+            )
+            box.addView(headRow)
+            if (!progressExpanded) return
+            // Bar segmen per tahap.
+            val bar = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(8)
+                ).apply { topMargin = dp(4); bottomMargin = dp(6) }
+            }
+            for (stage in EPISODE_STAGES) {
+                val color = when (states[stage]) {
+                    2 -> accentCyan
+                    1 -> Color.parseColor("#7C3AED")
+                    else -> fillControl
+                }
+                bar.addView(
+                    View(this@MainActivity).apply {
+                        background = roundedBg(color, 4)
+                        layoutParams = LinearLayout.LayoutParams(
+                            0,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            1f
+                        ).apply { marginEnd = dp(3) }
+                    }
+                )
+            }
+            box.addView(bar)
+            // Chip tahap: ketuk = Belum -> Proses -> Selesai,
+            // tersimpan lokal + tersinkron ke tugas room.
+            val stageRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            for (stage in EPISODE_STAGES) {
+                val state = states[stage] ?: 0
+                val mark = when (state) {
+                    2 -> "✅"
+                    1 -> "⏳"
+                    else -> "⬜"
+                }
+                stageRow.addView(
+                    Button(this@MainActivity).apply {
+                        text = "$mark $stage"
+                        isAllCaps = false
+                        textSize = 12f
+                        setTextColor(
+                            if (state == 0) inkSecondary
+                            else accentCyan
+                        )
+                        background = roundedBg(fillControl, 16)
+                        minHeight = dp(34)
+                        minWidth = 0
+                        minimumWidth = 0
+                        setPadding(dp(10), 0, dp(10), 0)
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            dp(34)
+                        ).apply { marginEnd = dp(6) }
+                        setOnClickListener {
+                            cycleEpisodeStage(room, stage, state)
+                        }
+                    }
+                )
+            }
+            box.addView(
+                HorizontalScrollView(this@MainActivity).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(stageRow)
+                }
+            )
+            // Status kerja tiap peran.
+            val now = System.currentTimeMillis()
+            val roleRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            for (role in dramaRoles) {
+                val member = memberByName(role.short)
+                val presence = member?.let {
+                    memberPresence(
+                        it.optBoolean("online", false),
+                        it.optString("note"),
+                        lastSeenAt = it.optString("last_seen_at")
+                    )
+                }
+                val pending = pendingWork[
+                    pendingWorkKey(room.slug, role.short)
+                ]
+                val repliedMs = lastReplyMs(role.short)
+                val work = roleWorkStatus(
+                    pendingSinceMs = pending?.sinceMs,
+                    lastReplyMs = repliedMs,
+                    presence = presence,
+                    memberExists = member != null,
+                    nowMs = now
+                )
+                val label = when (work) {
+                    RoleWork.WORKING -> s(
+                        "⏳ @${role.short} bekerja sejak " +
+                            clockLabel(pending!!.sinceMs),
+                        "⏳ @${role.short} working since " +
+                            clockLabel(pending!!.sinceMs)
+                    )
+                    RoleWork.LATE -> s(
+                        "⚠ @${role.short} belum balas sejak " +
+                            clockLabel(pending!!.sinceMs),
+                        "⚠ @${role.short} no reply since " +
+                            clockLabel(pending!!.sinceMs)
+                    )
+                    RoleWork.REPLIED -> s(
+                        "✅ @${role.short} balas " +
+                            clockLabel(repliedMs!!),
+                        "✅ @${role.short} replied " +
+                            clockLabel(repliedMs!!)
+                    )
+                    RoleWork.READY -> s(
+                        "● @${role.short} standby",
+                        "● @${role.short} standby"
+                    )
+                    RoleWork.POLLING -> s(
+                        "◔ @${role.short} cek berkala",
+                        "◔ @${role.short} periodic check"
+                    )
+                    RoleWork.OFFLINE -> s(
+                        "○ @${role.short} offline",
+                        "○ @${role.short} offline"
+                    )
+                    RoleWork.NOT_MEMBER -> s(
+                        "○ @${role.short} belum aktif",
+                        "○ @${role.short} not active yet"
+                    )
+                }
+                roleRow.addView(
+                    TextView(this@MainActivity).apply {
+                        text = label
+                        textSize = 12f
+                        setTextColor(
+                            when (work) {
+                                RoleWork.WORKING,
+                                RoleWork.LATE -> accentCyan
+                                RoleWork.REPLIED -> ink
+                                else -> inkSecondary
+                            }
+                        )
+                        background = roundedBg(fillControl, 16)
+                        setPadding(dp(10), dp(6), dp(10), dp(6))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { marginEnd = dp(6) }
+                    }
+                )
+            }
+            box.addView(
+                HorizontalScrollView(this@MainActivity).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(roleRow)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(6) }
+                }
+            )
+            val foot = StringBuilder()
+            foot.append(
+                s(
+                    "Render: artflowgen.com (tanpa kredit Flow)",
+                    "Render: artflowgen.com (no Flow credits)"
+                )
+            )
+            if (updatedAt > 0L) {
+                foot.append(" · ").append(
+                    s(
+                        "diperbarui ${clockLabel(updatedAt)}",
+                        "updated ${clockLabel(updatedAt)}"
+                    )
+                )
+            }
+            if (taskPairs.isNotEmpty()) {
+                foot.append(" · ").append(
+                    s(
+                        "tersinkron ke tugas room",
+                        "synced to room tasks"
+                    )
+                )
+            }
+            box.addView(
+                wrapLabel(foot.toString(), size = 12f)
+                    .apply { setPadding(0, dp(4), 0, 0) }
+            )
+        }
+
+        /**
+         * Ketuk tahap di strip progres: simpan lokal, lalu
+         * sinkron ke tugas room "🎬 Episode · <tahap>"
+         * (buat kalau belum ada) supaya semua anggota lihat.
+         */
+        private fun cycleEpisodeStage(
+            room: SavedRoom, stage: String, current: Int
+        ) {
+            if (room.myRole == "observer") {
+                toast(
+                    s(
+                        "Pengamat tidak bisa mengubah progres.",
+                        "Observers cannot change progress."
+                    )
+                )
+                return
+            }
+            val next = (current + 1) % 3
+            val dramaPrefs = getSharedPreferences(
+                "timdrama", MODE_PRIVATE
+            )
+            val obj = try {
+                JSONObject(
+                    dramaPrefs.getString("episode_stages", "{}")
+                        ?: "{}"
+                )
+            } catch (_: Exception) {
+                JSONObject()
+            }
+            obj.put(stage, next)
+            dramaPrefs.edit()
+                .putString("episode_stages", obj.toString())
+                .putLong(
+                    "episode_updated_at", System.currentTimeMillis()
+                )
+                .apply()
+            renderProgress(room)
+            val title = episodeTaskTitle(stage)
+            var existingId = -1L
+            for (i in 0 until tasks.length()) {
+                val task = tasks.optJSONObject(i) ?: continue
+                if (task.optString("title") == title) {
+                    existingId = task.optLong("id", -1L)
+                    break
+                }
+            }
+            val status = stageToTaskStatus(next)
+            if (existingId >= 0) {
+                rpcRoom(
+                    room,
+                    listOf(
+                        variant(
+                            room, "roomchat_task_update",
+                            "p_task_id" to existingId,
+                            "p_status" to status,
+                            "p_assignee_name" to null
+                        )
+                    )
+                ) { code, _, raw ->
+                    if (code in 200..299) {
+                        refreshDetail(
+                            room, silent = true, initial = false
+                        )
+                    } else {
+                        announce(
+                            rpcErrorMessage(code, raw), error = true
+                        )
+                    }
+                }
+            } else {
+                rpcRoom(
+                    room,
+                    listOf(
+                        variant(
+                            room, "roomchat_task_create",
+                            "p_title" to title,
+                            "p_detail" to s(
+                                "Tahap episode Tim Drama",
+                                "Tim Drama episode stage"
+                            ),
+                            "p_assignee_name" to null
+                        )
+                    )
+                ) { code, json, raw ->
+                    if (code in 200..299) {
+                        // Tugas baru mulai "open"; samakan status
+                        // kalau tahapnya Proses/Selesai.
+                        val newId = json?.optLong("id", -1L) ?: -1L
+                        if (newId >= 0 && status != "open") {
+                            rpcRoom(
+                                room,
+                                listOf(
+                                    variant(
+                                        room,
+                                        "roomchat_task_update",
+                                        "p_task_id" to newId,
+                                        "p_status" to status,
+                                        "p_assignee_name" to null
+                                    )
+                                )
+                            ) { _, _, _ ->
+                                refreshDetail(
+                                    room, silent = true,
+                                    initial = false
+                                )
+                            }
+                        } else {
+                            refreshDetail(
+                                room, silent = true, initial = false
+                            )
+                        }
+                    } else {
+                        announce(
+                            rpcErrorMessage(code, raw), error = true
+                        )
+                    }
+                }
+            }
+        }
+
+        /** Typing/working line for mentioned AI members. */
+        private fun updateTypingLine() {
+            val room = currentRoom()
+            // Balasan sesudah baseline membersihkan pending,
+            // termasuk pending dari sebelum restart app.
+            var changed = false
+            val doneKeys = pendingWork.entries.filter { (key, work) ->
+                val slug = key.substringBefore("|")
+                val name = key.substringAfter("|")
+                slug == room?.slug && messages.any {
+                    optStringAny(it, "from", "name", "sender")
+                        .equals(name, true) &&
+                        it.optLong("id", 0L) > work.baselineId
+                }
+            }.map { it.key }
+            for (key in doneKeys) {
+                pendingWork.remove(key)
+                lateAnnounced.remove(key)
+                changed = true
+                val name = key.substringAfter("|")
                 val role = dramaRoles.firstOrNull { it.short == name }
                 val account = role?.let { assignedAccount(it.key) }
                 if (room != null && account != null &&
@@ -6107,32 +6545,46 @@ class MainActivity : AppCompatActivity() {
                     markRoleActivated(room, name, account.id)
                 }
             }
+            if (changed) savePendingWork()
             val now = System.currentTimeMillis()
-            val expired = pendingAi.filterValues { it < now }.keys
-                .toList()
-            expired.forEach { name ->
-                pendingAi.remove(name)
-                announce(
-                    s(
-                        "⏰ @$name belum membalas dalam 3 menit. Cek statusnya di 👥 Anggota & kelola — mungkin setup belum dikirim atau akunnya offline.",
-                        "⏰ @$name has not replied within 3 minutes. Check its status under 👥 Members & manage — setup may not be sent yet, or the account is offline."
-                    ),
-                    error = true
-                )
-            }
-            if (pendingAi.isEmpty()) {
-                view.visibility = View.GONE
+            val mine = if (room == null) {
+                emptyMap()
             } else {
-                view.visibility = View.VISIBLE
-                val names = pendingAi.keys.joinToString(", ") {
-                    "@$it"
+                pendingWork.filterKeys {
+                    it.startsWith(room.slug + "|")
                 }
-                val line = s(
-                    "⏳ $names sedang bekerja…",
-                    "⏳ $names working…"
-                )
-                view.text = line
             }
+            for ((key, work) in mine) {
+                if (now - work.sinceMs >= ROLE_LATE_AFTER_MS &&
+                    key !in lateAnnounced
+                ) {
+                    lateAnnounced.add(key)
+                    val name = key.substringAfter("|")
+                    announce(
+                        s(
+                            "⚠ @$name belum membalas sejak ${clockLabel(work.sinceMs)} (10 menit). Statusnya kelihatan di strip progres di atas chat.",
+                            "⚠ @$name has not replied since ${clockLabel(work.sinceMs)} (10 minutes). Its status is in the progress strip above the chat."
+                        ),
+                        error = true
+                    )
+                }
+            }
+            val view = typingView
+            if (view != null) {
+                if (mine.isEmpty()) {
+                    view.visibility = View.GONE
+                } else {
+                    view.visibility = View.VISIBLE
+                    val names = mine.keys.joinToString(", ") {
+                        "@" + it.substringAfter("|")
+                    }
+                    view.text = s(
+                        "⏳ $names sedang bekerja…",
+                        "⏳ $names working…"
+                    )
+                }
+            }
+            if (room != null) renderProgress(room)
         }
 
         /** After the Director sends: track mentioned AI members. */
@@ -6160,11 +6612,11 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             if (targets.isEmpty()) return
-            pendingAiBaseline = lastMessageId
-            val deadline = System.currentTimeMillis() + 180_000L
+            val now = System.currentTimeMillis()
             val inactive = mutableListOf<String>()
             for (name in targets) {
-                pendingAi[name] = deadline
+                pendingWork[pendingWorkKey(room.slug, name)] =
+                    PendingWork(now, lastMessageId)
                 val member = memberByName(name)
                 val kind = member?.let {
                     memberPresence(
@@ -6180,6 +6632,7 @@ class MainActivity : AppCompatActivity() {
                     inactive.add(name)
                 }
             }
+            savePendingWork()
             if (inactive.isNotEmpty()) {
                 toast(
                     s(
@@ -6412,6 +6865,13 @@ class MainActivity : AppCompatActivity() {
                 ) { chatMenu(room) }
             )
             content.addView(header)
+            progressBox = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundedBg(card, 0)
+                setPadding(dp(12), dp(4), dp(12), dp(8))
+            }
+            content.addView(progressBox)
+            renderProgress(room)
             // Subtle status line (errors / sending), not a banner
             // block: success already toasts via announce().
             val statusWrap = LinearLayout(this@MainActivity).apply {
@@ -11779,6 +12239,7 @@ class MainActivity : AppCompatActivity() {
                         render()
                     } else {
                         renderHeader(room)
+                        renderProgress(room)
                         renderMessages(room)
                         renderMembers(room)
                         renderTasks(room)

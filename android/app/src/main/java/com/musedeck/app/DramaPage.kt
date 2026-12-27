@@ -29,8 +29,9 @@ import java.util.Locale
  * Dashboard produksi drama short berkelanjutan di atas mesin
  * multi-akun + VPN Muse Deck yang sudah ada. Semua data fase 1
  * lokal di perangkat: penugasan peran, draft broadcast, setup
- * Muse Talk, papan tugas episode, series bible, dan ledger
- * kredit Flow. Token bot Telegram (kalau diisi) disimpan
+ * Muse Talk, progres episode, dan series bible. Render
+ * lewat artflowgen.com tanpa kredit, jadi tidak ada ledger
+ * kredit di layar ini. Token bot Telegram (kalau diisi) disimpan
  * terenkripsi AES-GCM kunci Android Keystore lewat [Store],
  * tidak pernah dikirim ke mana pun dari layar ini.
  */
@@ -108,11 +109,11 @@ class DramaPage(
         ),
         Role(
             "video", "Produksi", "Muse-3 · Produksi Video",
-            "Generate adegan Flow/Omni 3-4 x 15 detik, konsistensi visual.",
+            "Generate adegan 3-4 x 15 detik via artflowgen.com, konsistensi visual.",
             "Kamu produser video drama short. Ubah naskah jadi prompt " +
-                "adegan Flow/Omni 15 detik portrait orang realistis. " +
-                "Wajah, kostum, dan lokasi tokoh harus konsisten antar " +
-                "adegan. Catat pemakaian kredit Flow per adegan (25 kredit)."
+                "adegan 15 detik portrait orang realistis untuk render " +
+                "di artflowgen.com (tanpa kredit Flow). Wajah, kostum, " +
+                "dan lokasi tokoh harus konsisten antar adegan."
         ),
         Role(
             "audio", "Audio", "Muse-4 · Audio & Musik",
@@ -132,10 +133,7 @@ class DramaPage(
         )
     )
 
-    private val stages = listOf(
-        "Brief", "Naskah", "Adegan", "Audio",
-        "Thumbnail", "QC", "Approve Director", "Upload"
-    )
+    private val stages = EPISODE_STAGES
 
     private fun roleAssignments(): JSONObject = try {
         JSONObject(prefs.getString("role_assignments", "{}") ?: "{}")
@@ -378,13 +376,12 @@ class DramaPage(
     private fun rebuild() {
         content.removeAllViews()
         content.addView(headerCard())
+        content.addView(episodeCard())
         content.addView(groupRoomCard())
         content.addView(rolesCard())
-        content.addView(episodeCard())
         content.addView(broadcastCard())
         content.addView(talkCard())
         content.addView(bibleCard())
-        content.addView(ledgerCard())
     }
 
     private fun headerCard(): View {
@@ -498,29 +495,74 @@ class DramaPage(
         return c
     }
 
+    /**
+     * Progres episode di atas: persen, bar, tahap berjalan,
+     * terakhir diperbarui. Ketuk tahap untuk putar
+     * Belum -> Proses -> Selesai. Papan lokal ini juga
+     * tampil di strip progres tab Grup dan tersinkron ke
+     * tugas room saat tahap diketuk di sana.
+     */
     private fun episodeCard(): View {
         val c = card()
-        c.addView(sectionTitle("📋 Papan Tugas Episode"))
+        c.addView(sectionTitle("📊 Progres Episode"))
         val titleInput = input(
             "Judul episode, mis. Episode 1 — Surat Terakhir",
             prefs.getString("episode_title", "") ?: ""
         )
         c.addView(titleInput)
-        val states = stageStates()
-        val done = stages.count { states.optInt(it, 0) == 2 }
+        val statesJson = stageStates()
+        val states = stages.associateWith { statesJson.optInt(it, 0) }
+        val progress = episodeProgress(states)
+        val updatedAt = prefs.getLong("episode_updated_at", 0L)
+        val updatedLabel = if (updatedAt > 0L) {
+            " · diperbarui " + SimpleDateFormat(
+                "d MMM HH:mm", Locale("id", "ID")
+            ).format(Date(updatedAt))
+        } else {
+            ""
+        }
         c.addView(
             text(
-                "Progres: $done/${stages.size} tahap selesai" +
-                    if (stages.isNotEmpty()) {
-                        " (${done * 100 / stages.size}%)"
-                    } else {
-                        ""
-                    },
-                14f, bold = true, color = CYAN
+                "${progress.percent}% — ${progress.done}/${progress.total} " +
+                    "tahap selesai" +
+                    (progress.currentStage?.let { " · sekarang: $it" }
+                        ?: " · semua tahap selesai 🎉") +
+                    updatedLabel,
+                15f, bold = true, color = CYAN
+            )
+        )
+        // Bar progres: segmen per tahap.
+        val bar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(10)
+            ).apply { topMargin = dp(6); bottomMargin = dp(10) }
+        }
+        for (stage in stages) {
+            val color = when (states[stage]) {
+                2 -> CYAN
+                1 -> PURPLE
+                else -> FILL
+            }
+            bar.addView(
+                View(context).apply {
+                    background = bg(color, 5, STROKE)
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f
+                    ).apply { rightMargin = dp(3) }
+                }
+            )
+        }
+        c.addView(bar)
+        c.addView(
+            text(
+                "Render: artflowgen.com (tanpa kredit Flow). " +
+                    "Progres ini juga kelihatan di tab Grup.",
+                13f, color = MUTED
             )
         )
         for (stage in stages) {
-            val state = states.optInt(stage, 0)
+            val state = states[stage] ?: 0
             val label = when (state) {
                 1 -> "⏳ Proses"
                 2 -> "✅ Selesai"
@@ -540,6 +582,10 @@ class DramaPage(
                         prefs.edit()
                             .putString("episode_title", titleInput.text.toString())
                             .putString("episode_stages", obj.toString())
+                            .putLong(
+                                "episode_updated_at",
+                                System.currentTimeMillis()
+                            )
                             .apply()
                         rebuild()
                     }
@@ -551,6 +597,10 @@ class DramaPage(
                 button("Simpan Judul", primary = true) {
                     prefs.edit()
                         .putString("episode_title", titleInput.text.toString())
+                        .putLong(
+                            "episode_updated_at",
+                            System.currentTimeMillis()
+                        )
                         .apply()
                     toast("Judul episode tersimpan.")
                 },
@@ -558,6 +608,10 @@ class DramaPage(
                     prefs.edit()
                         .putString("episode_title", "")
                         .putString("episode_stages", "{}")
+                        .putLong(
+                            "episode_updated_at",
+                            System.currentTimeMillis()
+                        )
                         .apply()
                     rebuild()
                 }
@@ -795,68 +849,6 @@ class DramaPage(
                 }
             )
         )
-        return c
-    }
-
-    private fun ledgerCard(): View {
-        val c = card()
-        c.addView(sectionTitle("🎞 Ledger Kredit Flow"))
-        val balance = prefs.getInt("flow_balance", 937)
-        c.addView(
-            text(
-                "Saldo tercatat: $balance kredit\n" +
-                    "1 adegan 15 dtk = 25 kredit · episode 3 adegan = 75 · " +
-                    "4 adegan = 100",
-                15f, bold = true, color = Color.WHITE
-            )
-        )
-        val balanceInput = input(
-            "Atur saldo manual, mis. 937",
-            number = true
-        )
-        c.addView(balanceInput)
-        fun spend(amount: Int, note: String) {
-            if (balance < amount) {
-                toast("Saldo tercatat tidak cukup untuk $amount kredit.")
-                return
-            }
-            val entry = "• ${nowLabel()} −$amount ($note) → ${balance - amount}"
-            val history = prefs.getString("flow_history", "") ?: ""
-            val joined = (entry + "\n" + history).trim()
-                .lines().take(12).joinToString("\n")
-            prefs.edit()
-                .putInt("flow_balance", balance - amount)
-                .putString("flow_history", joined)
-                .apply()
-            rebuild()
-        }
-        c.addView(
-            row(
-                button("Pakai 25 (1 adegan)") { spend(25, "1 adegan") },
-                button("Pakai 75 (episode)") { spend(75, "episode 3 adegan") }
-            )
-        )
-        c.addView(
-            row(
-                button("Simpan Saldo Manual", primary = true) {
-                    val value = balanceInput.text.toString().toIntOrNull()
-                    if (value == null || value < 0) {
-                        toast("Isi saldo berupa angka 0 atau lebih.")
-                    } else {
-                        prefs.edit().putInt("flow_balance", value).apply()
-                        rebuild()
-                    }
-                },
-                button("Reset Riwayat") {
-                    prefs.edit().remove("flow_history").apply()
-                    rebuild()
-                }
-            )
-        )
-        val history = prefs.getString("flow_history", "") ?: ""
-        if (history.isNotBlank()) {
-            c.addView(text("Riwayat pemakaian:\n$history", 12f, color = MUTED))
-        }
         return c
     }
 
