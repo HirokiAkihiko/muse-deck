@@ -28,7 +28,7 @@ jobs:
           Copy-Item src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe dist-pc/
           Copy-Item src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi dist-pc/
           Get-ChildItem dist-pc | ForEach-Object { "$($_.Name) $($_.Length)" }
-          Get-FileHash dist-pc/* -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Out-File -Encoding ascii dist-pc/SHA256SUMS-pc.txt
+          Get-FileHash dist-pc/*.exe,dist-pc/*.msi -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Out-File -Encoding ascii dist-pc/SHA256SUMS-pc.txt
           Get-Content dist-pc/SHA256SUMS-pc.txt
       - uses: actions/upload-artifact@v4
         with: { name: TimDramaMuse-PC, path: dist-pc/*, if-no-files-found: error }
