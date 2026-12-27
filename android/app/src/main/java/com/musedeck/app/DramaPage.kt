@@ -1,5 +1,6 @@
 package com.musedeck.app
 
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -81,6 +82,7 @@ class DramaPage(
 
     private data class Role(
         val key: String,
+        val short: String,
         val title: String,
         val desc: String,
         val instruction: String
@@ -88,7 +90,7 @@ class DramaPage(
 
     private val roles = listOf(
         Role(
-            "manager", "Muse-1 · Manager",
+            "manager", "Manager", "Muse-1 · Manager",
             "Koordinasi, rencana episode, quality control, konsistensi cerita.",
             "Kamu Manager tim drama short. Bagi tugas ke Riset & Naskah, " +
                 "Produksi Video, Audio & Musik, dan Branding. Jaga " +
@@ -97,7 +99,7 @@ class DramaPage(
                 "tanpa approve Director."
         ),
         Role(
-            "naskah", "Muse-2 · Riset & Naskah",
+            "naskah", "Naskah", "Muse-2 · Riset & Naskah",
             "Series bible, tokoh tetap, alur musim, naskah + cliffhanger.",
             "Kamu penulis drama short berkelanjutan. Tulis naskah " +
                 "episode 45-60 detik: hook 3 detik pertama, konflik " +
@@ -105,7 +107,7 @@ class DramaPage(
                 "dengan series bible. Sertakan prompt adegan per 15 detik."
         ),
         Role(
-            "video", "Muse-3 · Produksi Video",
+            "video", "Produksi", "Muse-3 · Produksi Video",
             "Generate adegan Flow/Omni 3-4 x 15 detik, konsistensi visual.",
             "Kamu produser video drama short. Ubah naskah jadi prompt " +
                 "adegan Flow/Omni 15 detik portrait orang realistis. " +
@@ -113,7 +115,7 @@ class DramaPage(
                 "adegan. Catat pemakaian kredit Flow per adegan (25 kredit)."
         ),
         Role(
-            "audio", "Muse-4 · Audio & Musik",
+            "audio", "Audio", "Muse-4 · Audio & Musik",
             "Dialog/voice over, musik tegang, sound effect, mixing.",
             "Kamu penata audio drama short. Siapkan dialog/voice over " +
                 "Bahasa Indonesia natural, musik latar tegang, dan sound " +
@@ -121,7 +123,7 @@ class DramaPage(
                 "dengan potongan adegan 15 detik."
         ),
         Role(
-            "branding", "Muse-5 · Branding & Publikasi",
+            "branding", "Branding", "Muse-5 · Branding & Publikasi",
             "Thumbnail, judul cliffhanger, deskripsi, SEO, jadwal upload.",
             "Kamu branding & publikasi drama short. Buat judul " +
                 "cliffhanger, thumbnail yang terbaca di HP, deskripsi, " +
@@ -141,11 +143,106 @@ class DramaPage(
         JSONObject()
     }
 
-    private fun saveRoleAssignment(roleKey: String, accountId: String?) {
-        val obj = roleAssignments()
-        if (accountId == null) obj.remove(roleKey)
-        else obj.put(roleKey, accountId)
+    /**
+     * Simpan penugasan peran. Satu akun satu peran: akun yang
+     * dipilih dari peran lain dipindah (peran lama kosong).
+     * Akun peran yang berubah menghapus status aktivasi AI
+     * peran itu, supaya akun baru tidak tampil Aktif dari
+     * setup yang diterima akun lama; dia perlu Aktifkan ulang.
+     */
+    private fun saveRoleAssignment(role: Role, accountId: String?) {
+        val current = roleAssignments()
+        val before = current.optString(role.key, "")
+        if (before == (accountId ?: "")) return
+        val map = mutableMapOf<String, String>()
+        for (r in roles) {
+            val id = current.optString(r.key, "")
+            if (id.isNotBlank()) map[r.key] = id
+        }
+        val (next, movedFrom) =
+            moveRoleAssignment(map, role.key, accountId)
+        val obj = JSONObject()
+        for ((k, v) in next) obj.put(k, v)
         prefs.edit().putString("role_assignments", obj.toString()).apply()
+        clearAiActivation(role.short)
+        if (movedFrom != null) {
+            val from = roles.firstOrNull { it.key == movedFrom }
+            if (from != null) {
+                clearAiActivation(from.short)
+                val acc = accounts.firstOrNull { it.id == accountId }
+                toast(
+                    "${acc?.name ?: "Akun"} dipindah dari " +
+                        "${from.title} ke ${role.title}. " +
+                        "${from.title} sekarang belum ditugaskan."
+                )
+            }
+        }
+    }
+
+    /** Hapus aktivasi AI tersimpan untuk satu peran di semua room. */
+    private fun clearAiActivation(roleShort: String) {
+        try {
+            val roomPrefs = context.getSharedPreferences(
+                "roomchat", Context.MODE_PRIVATE
+            )
+            val obj = JSONObject(
+                roomPrefs.getString("ai_activated", "{}") ?: "{}"
+            )
+            val keys = mutableListOf<String>()
+            val it = obj.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                if (k.endsWith("|$roleShort")) keys.add(k)
+            }
+            if (keys.isEmpty()) return
+            for (k in keys) obj.remove(k)
+            roomPrefs.edit()
+                .putString("ai_activated", obj.toString()).apply()
+        } catch (_: Exception) {
+            // Gagal bersih-bersih tidak boleh menggagalkan picker.
+        }
+    }
+
+    /** Pemilih akun beneran: daftar akun, tanda terpilih, kosongkan. */
+    private fun showAccountPicker(role: Role, assignedId: String) {
+        if (accounts.isEmpty()) {
+            toast("Tambahkan akun Muse dulu di tab Akun.")
+            onOpenAccounts()
+            return
+        }
+        val assignments = roleAssignments()
+        val labels = mutableListOf(
+            if (assignedId.isBlank()) {
+                "✓ Belum ditugaskan"
+            } else {
+                "○ Belum ditugaskan (kosongkan peran ini)"
+            }
+        )
+        for (acc in accounts) {
+            val otherRole = roles.firstOrNull {
+                it.key != role.key &&
+                    assignments.optString(it.key, "") == acc.id
+            }
+            val mark = if (acc.id == assignedId) "✓ " else "○ "
+            val email =
+                if (acc.email.isNotBlank()) "\n   ${acc.email}" else ""
+            val held = if (otherRole != null) {
+                "\n   sekarang: ${otherRole.title} (dipindah ke sini)"
+            } else {
+                ""
+            }
+            labels.add("$mark${acc.name}$email$held")
+        }
+        AlertDialog.Builder(context)
+            .setTitle("Pilih akun untuk ${role.title}")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val chosen =
+                    if (which == 0) null else accounts[which - 1].id
+                saveRoleAssignment(role, chosen)
+                rebuild()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     private fun stageStates(): JSONObject = try {
@@ -359,8 +456,9 @@ class DramaPage(
         c.addView(sectionTitle("👑 Peran Tim (Preset)"))
         c.addView(
             text(
-                "Ketuk tombol akun untuk menugaskan akun Muse ke peran. " +
-                    "Instruksi peran bisa disalin ke chat akun tersebut.",
+                "Ketuk tombol akun, lalu pilih akun Muse dari daftar. " +
+                    "Satu akun hanya memegang satu peran; memilih akun " +
+                    "dari peran lain memindahkannya ke peran ini.",
                 13f, color = MUTED
             )
         )
@@ -382,21 +480,13 @@ class DramaPage(
             box.addView(
                 row(
                     button(
-                        "Akun: ${assigned?.name ?: "belum ditugaskan"}"
-                    ) {
-                        if (accounts.isEmpty()) {
-                            toast("Tambahkan akun Muse dulu di tab Akun.")
-                            onOpenAccounts()
+                        if (assigned != null) {
+                            "Akun: ${assigned.name} ▾"
                         } else {
-                            val idx = accounts.indexOfFirst { it.id == assignedId }
-                            val next = if (idx + 1 < accounts.size) {
-                                accounts[idx + 1].id
-                            } else {
-                                null
-                            }
-                            saveRoleAssignment(role.key, next)
-                            rebuild()
+                            "Pilih akun ▾"
                         }
+                    ) {
+                        showAccountPicker(role, assignedId)
                     },
                     button("Salin Instruksi") {
                         copy("Instruksi ${role.title}", role.instruction)

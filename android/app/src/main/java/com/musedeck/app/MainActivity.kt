@@ -5711,30 +5711,50 @@ class MainActivity : AppCompatActivity() {
         // terkirim / agen membalas, statusnya Aktif selamanya
         // di HP ini — presence offline tidak mengembalikannya
         // jadi "belum aktif" saat keluar-masuk room.
+        // Aktivasi terikat ke akun yang menerima setup: ganti
+        // akun peran tidak boleh membuat akun baru tampil Aktif
+        // dari setup akun lama. Nilai lama (timestamp polos)
+        // dihitung untuk akun yang sedang ditugaskan, lalu
+        // ditingkatkan jadi terikat akun saat pertama dibaca.
         private fun roleActivatedPersisted(
-            room: SavedRoom, roleShort: String
+            room: SavedRoom, roleShort: String,
+            accountId: String?
         ): Boolean = try {
-            JSONObject(
+            val value = JSONObject(
                 prefs.getString("ai_activated", "{}") ?: "{}"
-            ).has("${room.slug}|$roleShort")
+            ).opt("${room.slug}|$roleShort")
+            val storedId = (value as? JSONObject)
+                ?.optString("accountId", "")?.ifBlank { null }
+            aiActivationBelongsToAccount(
+                storedAccountId = storedId,
+                legacyUnbound = value is Number,
+                currentAccountId = accountId
+            )
         } catch (_: Exception) {
             false
         }
 
         private fun markRoleActivated(
-            room: SavedRoom, roleShort: String
+            room: SavedRoom, roleShort: String,
+            accountId: String? = null
         ) {
             try {
+                val resolved = accountId ?: dramaRoles
+                    .firstOrNull { it.short == roleShort }
+                    ?.let { assignedAccount(it.key)?.id }
+                    ?: return
                 val obj = JSONObject(
                     prefs.getString("ai_activated", "{}") ?: "{}"
                 )
-                val key = "${room.slug}|$roleShort"
-                if (!obj.has(key)) {
-                    obj.put(key, System.currentTimeMillis())
-                    prefs.edit()
-                        .putString("ai_activated", obj.toString())
-                        .apply()
-                }
+                obj.put(
+                    "${room.slug}|$roleShort",
+                    JSONObject()
+                        .put("accountId", resolved)
+                        .put("at", System.currentTimeMillis())
+                )
+                prefs.edit()
+                    .putString("ai_activated", obj.toString())
+                    .apply()
             } catch (_: Exception) {
                 // Gagal simpan tidak boleh menggagalkan aktivasi.
             }
@@ -5810,7 +5830,7 @@ class MainActivity : AppCompatActivity() {
             ) { value ->
                 when {
                     value != null && value.contains("ok") -> {
-                        markRoleActivated(room, role.short)
+                        markRoleActivated(room, role.short, account.id)
                         toast(
                             s(
                                 "Teks setup @${role.short} sudah terisi di chat ${account.name} — periksa lalu ketuk Kirim sekali. Sesudah itu dia balas sendiri di grup.",
@@ -5949,22 +5969,26 @@ class MainActivity : AppCompatActivity() {
                         lastSeenAt = it.optString("last_seen_at")
                     )
                 }
-                // Presence siap/cek berkala atau balasan yang
-                // pernah masuk = bukti aktivasi: simpan persisten
-                // supaya status tidak mundur saat re-entry.
-                if (kind == MemberPresence.READY ||
-                    kind == MemberPresence.POLLING ||
-                    roleHasReplied(role.short)
-                ) {
-                    markRoleActivated(room, role.short)
+                // Bukti aktivasi (presence/balasan anggota
+                // @Peran) hanya dihitung kalau aktivasi
+                // tersimpan memang milik akun yang sekarang
+                // ditugaskan. Sesudah ganti akun, anggota lama
+                // yang masih online/membalas tidak membuat
+                // akun baru tampil Aktif; dia perlu setup ulang.
+                val belongs = roleActivatedPersisted(
+                    room, role.short, account?.id
+                )
+                if (belongs && account != null) {
+                    // Sekalian tingkatkan nilai lama jadi
+                    // terikat akun ini.
+                    markRoleActivated(room, role.short, account.id)
                 }
                 val activation = aiActivationStatus(
                     assigned = account != null,
                     memberExists = member != null,
-                    presence = kind,
-                    persistedActivated =
-                        roleActivatedPersisted(room, role.short),
-                    hasReplied = roleHasReplied(role.short)
+                    presence = if (belongs) kind else null,
+                    persistedActivated = belongs,
+                    hasReplied = belongs && roleHasReplied(role.short)
                 )
                 val status = when (activation) {
                     AiActivation.NOT_ASSIGNED -> s(
@@ -6040,7 +6064,17 @@ class MainActivity : AppCompatActivity() {
             }
             replied.forEach { name ->
                 pendingAi.remove(name)
-                currentRoom()?.let { markRoleActivated(it, name) }
+                // Balasan anggota lama sesudah ganti akun tidak
+                // mengaktifkan akun baru: hanya perbarui ikatan
+                // kalau aktivasi memang milik akun sekarang.
+                val room = currentRoom()
+                val role = dramaRoles.firstOrNull { it.short == name }
+                val account = role?.let { assignedAccount(it.key) }
+                if (room != null && account != null &&
+                    roleActivatedPersisted(room, name, account.id)
+                ) {
+                    markRoleActivated(room, name, account.id)
+                }
             }
             val now = System.currentTimeMillis()
             val expired = pendingAi.filterValues { it < now }.keys
