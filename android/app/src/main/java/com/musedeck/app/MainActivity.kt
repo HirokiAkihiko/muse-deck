@@ -495,12 +495,13 @@ class MainActivity : AppCompatActivity() {
             Configuration.UI_MODE_NIGHT_YES
 
     // Token DESIGN.md (Apple-style): satu aksen, canvas tenang, tanpa slop.
-    private val canvas get() = if (night) Color.parseColor("#000000") else Color.parseColor("#f5f5f7")
-    private val card get() = if (night) Color.parseColor("#272729") else Color.WHITE
+    private val canvas get() = if (night) Color.parseColor("#0B0614") else Color.parseColor("#F4F0FA")
+    private val card get() = if (night) Color.parseColor("#1B1230") else Color.WHITE
     private val ink get() = if (night) Color.parseColor("#f5f5f7") else Color.parseColor("#1d1d1f")
     private val inkSecondary
         get() = if (night) Color.argb(166, 245, 245, 247) else Color.argb(153, 0, 0, 0)
-    private val accent get() = if (night) Color.parseColor("#2997ff") else Color.parseColor("#0071e3")
+    private val accent get() = if (night) Color.parseColor("#A78BFA") else Color.parseColor("#7C3AED")
+    private val accentCyan get() = if (night) Color.parseColor("#22D3EE") else Color.parseColor("#0891B2")
     private val hairline
         get() = if (night) Color.argb(36, 255, 255, 255) else Color.argb(20, 0, 0, 0)
     private val fillControl get() = Color.argb(31, 120, 120, 128)
@@ -1736,7 +1737,7 @@ class MainActivity : AppCompatActivity() {
             }
             item.background = roundedBg(
                 if (selected) {
-                    Color.argb(31, 0, 113, 227)
+                    Color.argb(46, 124, 58, 237)
                 } else {
                     Color.TRANSPARENT
                 },
@@ -2293,20 +2294,65 @@ class MainActivity : AppCompatActivity() {
 
     /** Baris menu layar: teks UTUH (wrap), target >= 52dp. */
     private fun menuRow(text: String, action: () -> Unit): Button =
-        smallButton(text, action).apply {
+        smallButton("$text  ›", action).apply {
             maxLines = 6
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             textSize = 16f
-            minHeight = dp(52)
-            setPadding(dp(16), dp(6), dp(16), dp(6))
+            setTextColor(ink)
+            background = roundedBg(card, 16, hairline)
+            minHeight = dp(56)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
+            ).apply { topMargin = dp(8) }
         }
 
+    /** Baris Setelan kaya: ikon + judul + subjudul + chevron. */
+    private fun menuRowRich(
+        icon: String, title: String, subtitle: String,
+        action: () -> Unit
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(card, 16, hairline)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            minimumHeight = dp(64)
+            isClickable = true
+            isFocusable = true
+            contentDescription = title
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            setOnClickListener { action() }
+        }
+        row.addView(label(icon, 22f).apply {
+            gravity = Gravity.CENTER
+            background = roundedBg(
+                Color.argb(36, 124, 58, 237), 12
+            )
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                dp(48), ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(12) }
+        })
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        }
+        texts.addView(label(title, 16f, bold = true))
+        texts.addView(label(subtitle, 13f, color = inkSecondary))
+        row.addView(texts)
+        row.addView(label("›", 22f, color = accentCyan))
+        return row
+    }
+
     private fun sectionTitle(text: String): TextView =
-        label(text, 14f, bold = true, color = inkSecondary).apply {
+        label(text.uppercase(), 13f, bold = true, color = accentCyan).apply {
             setPadding(dp(4), dp(18), dp(4), dp(6))
             isSingleLine = false
             ellipsize = null
@@ -2768,49 +2814,65 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(10), dp(16), dp(24))
         }
         content.addView(pageTitle(s("Setelan", "Settings")))
-        val rows: List<Pair<String, () -> Unit>> = listOf(
+        content.addView(sectionTitle(s("Tim & Ruang", "Team & Rooms")))
+        content.addView(menuRowRich(
+            "👥",
+            s("Ruang Grup & Broadcast", "Group Room & Broadcast"),
             s(
-                "Jalur internet / VPN (tab Privasi)",
-                "Internet route / VPN (Privacy tab)"
-            ) to { showTab(DeckTab.PRIVACY) },
+                "Chat grup Director + peran Muse, kirim ke semua akun",
+                "Group chat for Director + Muse roles, send to all accounts"
+            )
+        ) { roomBroadcastDialog() })
+        content.addView(sectionTitle(s("Koneksi & Privasi", "Connection & Privacy")))
+        content.addView(menuRowRich(
+            "🛡",
+            s("Jalur internet / VPN", "Internet route / VPN"),
+            s("Tab Privasi: WARP, WireGuard, proxy", "Privacy tab: WARP, WireGuard, proxy")
+        ) { showTab(DeckTab.PRIVACY) })
+        content.addView(menuRowRich(
+            "🔒",
+            s("Privasi halaman", "Page privacy"),
             s(
-                "Privasi halaman: timezone, bahasa, lokasi, mic/kamera",
-                "Page privacy: timezone, language, location, mic/camera"
-            ) to { privacyDialog() },
-            s(
-                "Tes kebocoran IP/timezone",
-                "IP/timezone leak test"
-            ) to { leakTestDialog() },
-            s(
-                "Bahasa tampilan (Indonesia/English)",
-                "Display language (Indonesian/English)"
-            ) to { languageDialog() },
-            s("Pembaruan aplikasi", "App updates") to {
-                updatesDialog()
-            },
-            s(
-                "Diagnostik (laporan untuk dibagikan)",
-                "Diagnostics (report to share)"
-            ) to { diagnosticsDialog() },
-            s(
-                "Unduhan (tab File: daftar + folder tujuan)",
-                "Downloads (Files tab: list + destination folder)"
-            ) to { showTab(DeckTab.FILES) },
-            s(
-                "Notifikasi VPN, download, agent",
-                "VPN, download, and agent notifications"
-            ) to { notificationsDialog() },
-            s(
-                "👥 Ruang Grup & broadcast (chat grup + kirim ke semua akun)",
-                "👥 Group Room & broadcast (group chat + send to all accounts)"
-            ) to { roomBroadcastDialog() },
-            s("Ulangi tour", "Replay the tour") to {
-                showTourReplay()
-            }
-        )
-        for ((text, action) in rows) {
-            content.addView(menuRow(text, action))
-        }
+                "Timezone, bahasa, lokasi, mic/kamera",
+                "Timezone, language, location, mic/camera"
+            )
+        ) { privacyDialog() })
+        content.addView(menuRowRich(
+            "🧪",
+            s("Tes kebocoran IP/timezone", "IP/timezone leak test"),
+            s("Cek IP publik yang terlihat situs", "Check the public IP sites see")
+        ) { leakTestDialog() })
+        content.addView(sectionTitle(s("Aplikasi", "App")))
+        content.addView(menuRowRich(
+            "🌐",
+            s("Bahasa tampilan", "Display language"),
+            s("Indonesia / English", "Indonesian / English")
+        ) { languageDialog() })
+        content.addView(menuRowRich(
+            "🔔",
+            s("Notifikasi", "Notifications"),
+            s("VPN, download, agent", "VPN, downloads, agent")
+        ) { notificationsDialog() })
+        content.addView(menuRowRich(
+            "📁",
+            s("Unduhan", "Downloads"),
+            s("Tab File: daftar + folder tujuan", "Files tab: list + destination folder")
+        ) { showTab(DeckTab.FILES) })
+        content.addView(menuRowRich(
+            "⬆️",
+            s("Pembaruan aplikasi", "App updates"),
+            s("Cek versi terbaru", "Check for a newer version")
+        ) { updatesDialog() })
+        content.addView(menuRowRich(
+            "🩺",
+            s("Diagnostik", "Diagnostics"),
+            s("Laporan untuk dibagikan", "Report to share")
+        ) { diagnosticsDialog() })
+        content.addView(menuRowRich(
+            "🎓",
+            s("Ulangi tour", "Replay the tour"),
+            s("Panduan singkat aplikasi", "Short app walkthrough")
+        ) { showTourReplay() })
         content.addView(
             label(
                 "Muse Deck ${BuildConfig.VERSION_NAME}",
@@ -11265,7 +11327,7 @@ class MainActivity : AppCompatActivity() {
             val account = accounts.firstOrNull { it.id == item.id }
             holder.inner.background = roundedBg(
                 if (selected) {
-                    Color.argb(31, 0, 113, 227)
+                    Color.argb(46, 124, 58, 237)
                 } else {
                     Color.TRANSPARENT
                 },
