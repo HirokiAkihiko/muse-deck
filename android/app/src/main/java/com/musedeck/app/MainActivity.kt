@@ -5061,7 +5061,7 @@ class MainActivity : AppCompatActivity() {
         // does not, and the protocol caps agent posts since the
         // last owner message, so loops cannot run away.
 
-        private data class DramaRole(
+        private class DramaRole(
             val key: String,
             val short: String,
             val label: String,
@@ -5975,7 +5975,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 ) { composerPlusMenu(room) }.apply {
                     (layoutParams as LinearLayout.LayoutParams)
-                        .marginStart = 0
+                        .setMarginStart(0)
                 }
             )
             messageField = EditText(this@MainActivity).apply {
