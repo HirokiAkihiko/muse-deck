@@ -2954,6 +2954,14 @@ class MainActivity : AppCompatActivity() {
         // Detail screen: "chat" (group-chat bubbles + sticky
         // composer) or "manage" (members/tasks/export/settings).
         private var detailPanel: String = "chat"
+        // AI members the Director just mentioned, awaiting a
+        // reply: member name -> deadline ms. Only the Director's
+        // own sends create entries (agents never trigger the
+        // typing line, and the agent protocol itself stops
+        // agent-to-agent loops), one entry per member per send.
+        private val pendingAi = mutableMapOf<String, Long>()
+        private var pendingAiBaseline: Long = 0L
+        private var typingView: TextView? = null
 
         private var openSlug: String? = null
         private var statusMsg: String = ""
@@ -4144,6 +4152,7 @@ class MainActivity : AppCompatActivity() {
             mediaProgressView = null
             membersBox = null; tasksBox = null
             chatScroll = null; pageScroll = null
+            typingView = null
             rootBox.removeAllViews()
             val room = currentRoom()
             when {
@@ -5040,6 +5049,445 @@ class MainActivity : AppCompatActivity() {
 
         // ---------------- detail screen ----------------
 
+
+        // ---- AI reply activation (roomchat agent bridge) ----
+        // Real path, per repo rules: no DOM reply capture. Each
+        // role is a room member named after its mention
+        // (@Manager, @Naskah, ...); its Muse account installs
+        // the both-active roomchat agent from ONE setup paste
+        // and then replies in-room by itself (standby seconds +
+        // 1-minute backup check). @all from the owner and direct
+        // @Name wake it (roomchat.mjs for_me); agent chatter
+        // does not, and the protocol caps agent posts since the
+        // last owner message, so loops cannot run away.
+
+        private data class DramaRole(
+            val key: String,
+            val short: String,
+            val label: String,
+            val brief: String
+        )
+
+        private val dramaRoles = listOf(
+            DramaRole(
+                "manager", "Manager", "🎬 Manager",
+                "Kamu Manager tim drama short. Bagi tugas, jaga " +
+                    "konsistensi cerita, QC hasil tim, laporkan " +
+                    "status episode ke Director."
+            ),
+            DramaRole(
+                "naskah", "Naskah", "🎬 Riset & Naskah",
+                "Kamu penulis drama short berkelanjutan. Tulis " +
+                    "naskah episode 45-60 detik: hook 3 detik " +
+                    "pertama, konflik naik, ending cliffhanger, " +
+                    "tokoh/kostum konsisten dengan series bible."
+            ),
+            DramaRole(
+                "video", "Produksi", "🎬 Produksi Video",
+                "Kamu produser video drama short. Ubah naskah " +
+                    "jadi prompt adegan Flow/Omni 15 detik " +
+                    "portrait orang realistis, wajah/kostum/" +
+                    "lokasi konsisten, catat kredit Flow."
+            ),
+            DramaRole(
+                "audio", "Audio", "🎬 Audio & Musik",
+                "Kamu penata audio drama short. Siapkan dialog/" +
+                    "voice over Bahasa Indonesia natural, musik " +
+                    "tegang, sound effect per adegan 15 detik."
+            ),
+            DramaRole(
+                "branding", "Branding", "🎬 Branding & Publikasi",
+                "Kamu branding & publikasi drama short. Buat " +
+                    "judul cliffhanger, konsep thumbnail terbaca " +
+                    "di HP, deskripsi, tag, jadwal upload. " +
+                    "Jangan upload sebelum Director approve."
+            )
+        )
+
+        private fun assignedAccount(roleKey: String): Account? {
+            return try {
+                val prefs = getSharedPreferences(
+                    "timdrama", MODE_PRIVATE
+                )
+                val obj = JSONObject(
+                    prefs.getString("role_assignments", "{}") ?: "{}"
+                )
+                val id = obj.optString(roleKey)
+                accounts.firstOrNull { it.id == id }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        private fun memberByName(name: String): JSONObject? {
+            for (i in 0 until members.length()) {
+                val m = members.optJSONObject(i) ?: continue
+                if (m.optBoolean("revoked", false)) continue
+                if (m.optString("name").equals(name, true)) {
+                    return m
+                }
+            }
+            return null
+        }
+
+        private fun roleSetupText(
+            role: DramaRole,
+            link: String
+        ): String {
+            return setupTextBoth(role.short, link) + "\n" + s(
+                "Peranmu di tim: ${role.label}. ${role.brief} " +
+                    "Director memanggilmu dengan @${role.short} " +
+                    "atau @all di room ini; balas di room " +
+                    "sebagai ${role.short}, singkat dan langsung " +
+                    "ke hasil. Jangan memanggil agen lain " +
+                    "berulang-ulang; satu balasan per panggilan.",
+                "Your team role: ${role.label}. ${role.brief} " +
+                    "The Director calls you with @${role.short} " +
+                    "or @all in this room; reply in the room as " +
+                    "${role.short}, brief and result-first. Do " +
+                    "not repeatedly call other agents; one reply " +
+                    "per call."
+            )
+        }
+
+        /**
+         * Fill (never auto-send) the assigned account's composer
+         * with the setup text and open its chat, so activation
+         * is: tap Aktifkan -> review -> tap send once. The text
+         * is also on the clipboard as the manual fallback.
+         */
+        private fun deliverSetupToAccount(
+            account: Account,
+            text: String,
+            role: DramaRole
+        ) {
+            copyToClipboard(
+                text,
+                s(
+                    "✓ Teks setup @${role.short} tersalin.",
+                    "✓ @${role.short} setup text copied."
+                )
+            )
+            val web = webViews[account.id]
+            if (web == null || account.sleeping) {
+                announce(
+                    s(
+                        "Akun ${account.name} belum terbuka/tertidur. Buka akun itu di tab Akun/Chat, lalu tempel teks setup dari clipboard dan kirim sekali.",
+                        "Account ${account.name} is not open/asleep. Open it in Accounts/Chat, paste the setup text from the clipboard, and send it once."
+                    ),
+                    error = true
+                )
+                return
+            }
+            val json = JSONObject.quote(text)
+            web.evaluateJavascript(
+                "(function(){var b=document.querySelector(" +
+                    "'textarea,[contenteditable=\"true\"]');" +
+                    "if(!b)return 'no-composer';" +
+                    "var cur=(b.value!==undefined?b.value:" +
+                    "(b.innerText||'')).trim();" +
+                    "if(cur&&cur!==$json)return 'has-draft';" +
+                    "b.focus();document.execCommand('selectAll',false,null);" +
+                    "document.execCommand('insertText',false,$json);" +
+                    "return 'ok';})()"
+            ) { value ->
+                when {
+                    value != null && value.contains("ok") -> {
+                        toast(
+                            s(
+                                "Teks setup @${role.short} sudah terisi di chat ${account.name} — periksa lalu ketuk Kirim sekali. Sesudah itu dia balas sendiri di grup.",
+                                "@${role.short} setup text is filled in ${account.name}'s chat — review and tap Send once. After that it replies in the group by itself."
+                            )
+                        )
+                        closePage()
+                        switchAccount(account.id)
+                        showTab(DeckTab.CHAT)
+                    }
+                    value != null && value.contains("has-draft") ->
+                        announce(
+                            s(
+                                "Kotak chat ${account.name} ada draft belum terkirim, jadi tidak ditimpa. Tempel teks setup dari clipboard secara manual.",
+                                "${account.name}'s chat box holds an unsent draft, so it was not overwritten. Paste the setup text from the clipboard manually."
+                            ),
+                            error = true
+                        )
+                    else -> announce(
+                        s(
+                            "Kotak chat ${account.name} tidak ketemu (belum login?). Buka chat akun itu, login, lalu tempel teks setup dari clipboard.",
+                            "${account.name}'s chat box was not found (not logged in?). Open that account's chat, log in, then paste the setup text from the clipboard."
+                        ),
+                        error = true
+                    )
+                }
+            }
+        }
+
+        private fun activateRoleAi(room: SavedRoom, role: DramaRole) {
+            val account = assignedAccount(role.key)
+            if (account == null) {
+                announce(
+                    s(
+                        "✗ Peran ${role.label} belum ditugaskan ke akun Muse. Tugaskan dulu di tab Drama, lalu aktifkan di sini.",
+                        "✗ Role ${role.label} is not assigned to a Muse account yet. Assign it in the Drama tab first, then activate here."
+                    ),
+                    error = true
+                )
+                return
+            }
+            val existing = memberByName(role.short)
+            val storedToken = room.memberTokens[role.short]
+                .orEmpty()
+            if (existing != null && storedToken.isNotBlank()) {
+                val link = buildInviteLink(
+                    room.slug, role.short, storedToken,
+                    effectiveUrl(room), effectiveAnon(room),
+                    room.title
+                )
+                deliverSetupToAccount(
+                    account, roleSetupText(role, link), role
+                )
+                return
+            }
+            if (existing != null) {
+                announce(
+                    s(
+                        "✗ Anggota @${role.short} sudah ada tapi tokennya tidak tersimpan di HP ini. Pakai \"Ganti token ${role.short}\" di daftar anggota, lalu aktifkan lagi.",
+                        "✗ Member @${role.short} exists but its token is not saved on this phone. Use \"Replace ${role.short}'s token\" in the member list, then activate again."
+                    ),
+                    error = true
+                )
+                return
+            }
+            if (!beginBusy()) return
+            setStatus(
+                s(
+                    "Membuat anggota @${role.short}…",
+                    "Creating member @${role.short}…"
+                )
+            )
+            val started = rpcRoom(
+                room,
+                listOf(
+                    variant(
+                        room, "roomchat_add_member",
+                        "p_member_name" to role.short,
+                        "p_role" to "agent"
+                    )
+                )
+            ) { code, json, raw ->
+                endBusy()
+                val token = json?.optString("token").orEmpty()
+                if (code in 200..299 && token.isNotEmpty()) {
+                    room.memberTokens[role.short] = token
+                    persistAll()
+                    val link = buildInviteLink(
+                        room.slug, role.short, token,
+                        effectiveUrl(room), effectiveAnon(room),
+                        room.title
+                    )
+                    refreshDetail(room, silent = true, initial = false)
+                    deliverSetupToAccount(
+                        account, roleSetupText(role, link), role
+                    )
+                } else if (code in 200..299) {
+                    announce(
+                        s(
+                            "✗ Server tidak memberi token untuk @${role.short}. Muat ulang room lalu coba lagi.",
+                            "✗ The server gave no token for @${role.short}. Reload the room and try again."
+                        ),
+                        error = true
+                    )
+                } else {
+                    announce(rpcErrorMessage(code, raw), error = true)
+                }
+            }
+            if (!started) endBusy()
+        }
+
+        private fun renderAiActivation(room: SavedRoom) {
+            content.addView(
+                sectionTitle(
+                    s(
+                        "🤖 AI balas di grup",
+                        "🤖 AI replies in the group"
+                    )
+                )
+            )
+            content.addView(
+                wrapLabel(
+                    s(
+                        "Aktifkan tiap peran sekali: anggota @Peran dibuat, teks setup terisi di chat akun Muse-nya, kamu ketuk Kirim sekali. Sesudah itu akun itu balas sendiri di grup tiap kamu mention @Peran atau @all (standby hitungan detik + cek cadangan tiap 1 menit).",
+                        "Activate each role once: an @Role member is created, the setup text is filled into its Muse account's chat, you tap Send once. After that the account replies in the group whenever you mention @Role or @all (standby in seconds + 1-minute backup check)."
+                    )
+                )
+            )
+            for (role in dramaRoles) {
+                val account = assignedAccount(role.key)
+                val member = memberByName(role.short)
+                val kind = member?.let {
+                    memberPresence(
+                        it.optBoolean("online", false),
+                        it.optString("note"),
+                        lastSeenAt = it.optString("last_seen_at")
+                    )
+                }
+                val status = when {
+                    account == null -> s(
+                        "belum ditugaskan ke akun (tab Drama)",
+                        "not assigned to an account (Drama tab)"
+                    )
+                    member == null -> s(
+                        "akun ${account.name} · belum aktif",
+                        "account ${account.name} · not active yet"
+                    )
+                    kind == MemberPresence.READY -> s(
+                        "akun ${account.name} · ● siap balas",
+                        "account ${account.name} · ● ready to reply"
+                    )
+                    kind == MemberPresence.POLLING -> s(
+                        "akun ${account.name} · ◔ cek berkala (balas ≤1 menit)",
+                        "account ${account.name} · ◔ periodic check (replies ≤1 min)"
+                    )
+                    kind == MemberPresence.LISTENING -> s(
+                        "akun ${account.name} · ◑ mendengarkan, setup belum selesai",
+                        "account ${account.name} · ◑ listening, setup not finished"
+                    )
+                    else -> s(
+                        "akun ${account.name} · ○ offline — kirim ulang setup",
+                        "account ${account.name} · ○ offline — resend setup"
+                    )
+                }
+                val card = cardBox()
+                card.addView(
+                    wrapLabel(
+                        "@${role.short} — ${role.label}",
+                        bold = true, color = ink
+                    )
+                )
+                card.addView(wrapLabel(status))
+                card.addView(
+                    fullButton(
+                        when {
+                            kind == MemberPresence.READY ||
+                                kind == MemberPresence.POLLING ->
+                                s(
+                                    "Kirim ulang setup @${role.short}",
+                                    "Resend @${role.short} setup"
+                                )
+                            member != null -> s(
+                                "⚡ Aktifkan @${role.short} (kirim setup)",
+                                "⚡ Activate @${role.short} (send setup)"
+                            )
+                            else -> s(
+                                "⚡ Aktifkan @${role.short}",
+                                "⚡ Activate @${role.short}"
+                            )
+                        },
+                        primary = member == null
+                    ) { activateRoleAi(room, role) }
+                )
+                content.addView(card)
+            }
+        }
+
+        /** Typing/working line for mentioned AI members. */
+        private fun updateTypingLine() {
+            val view = typingView ?: return
+            // Replies that already landed clear their entry.
+            val replied = pendingAi.keys.filter { name ->
+                messages.any {
+                    optStringAny(it, "from", "name", "sender")
+                        .equals(name, true) &&
+                        it.optLong("id", 0L) > pendingAiBaseline
+                }
+            }
+            replied.forEach { pendingAi.remove(it) }
+            val now = System.currentTimeMillis()
+            val expired = pendingAi.filterValues { it < now }.keys
+                .toList()
+            expired.forEach { name ->
+                pendingAi.remove(name)
+                announce(
+                    s(
+                        "⏰ @$name belum membalas dalam 3 menit. Cek statusnya di 👥 Anggota & kelola — mungkin setup belum dikirim atau akunnya offline.",
+                        "⏰ @$name has not replied within 3 minutes. Check its status under 👥 Members & manage — setup may not be sent yet, or the account is offline."
+                    ),
+                    error = true
+                )
+            }
+            if (pendingAi.isEmpty()) {
+                view.visibility = View.GONE
+            } else {
+                view.visibility = View.VISIBLE
+                view.text = s(
+                    "⏳ " + pendingAi.keys.joinToString(", ") {
+                        "@$it"
+                    } + " sedang bekerja…",
+                    "⏳ " + pendingAi.keys.joinToString(", ") {
+                        "@$it"
+                    } + " working…"
+                )
+            }
+        }
+
+        /** After the Director sends: track mentioned AI members. */
+        private fun trackAiMentions(room: SavedRoom, text: String) {
+            val lower = text.lowercase()
+            val targets = mutableListOf<String>()
+            if (Regex("(?<![\\p{L}\\p{N}_.-])@(all|everyone)(?![\\p{L}\\p{N}_.-])")
+                    .containsMatchIn(lower)
+            ) {
+                for (role in dramaRoles) {
+                    if (memberByName(role.short) != null) {
+                        targets.add(role.short)
+                    }
+                }
+            }
+            for (role in dramaRoles) {
+                if (Regex(
+                        "(?<![\\p{L}\\p{N}_.-])@" +
+                            role.short.lowercase() +
+                            "(?![\\p{L}\\p{N}_.-])"
+                    ).containsMatchIn(lower) &&
+                    role.short !in targets
+                ) {
+                    targets.add(role.short)
+                }
+            }
+            if (targets.isEmpty()) return
+            pendingAiBaseline = lastMessageId
+            val deadline = System.currentTimeMillis() + 180_000L
+            val inactive = mutableListOf<String>()
+            for (name in targets) {
+                pendingAi[name] = deadline
+                val member = memberByName(name)
+                val kind = member?.let {
+                    memberPresence(
+                        it.optBoolean("online", false),
+                        it.optString("note"),
+                        lastSeenAt = it.optString("last_seen_at")
+                    )
+                }
+                if (member == null ||
+                    (kind != MemberPresence.READY &&
+                        kind != MemberPresence.POLLING)
+                ) {
+                    inactive.add(name)
+                }
+            }
+            if (inactive.isNotEmpty()) {
+                toast(
+                    s(
+                        "⚠ " + inactive.joinToString(", ") { "@$it" } +
+                            " belum aktif/siap balas. Aktifkan di 👥 Anggota & kelola → AI balas di grup.",
+                        "⚠ " + inactive.joinToString(", ") { "@$it" } +
+                            " not active/ready yet. Activate under 👥 Members & manage → AI replies in the group."
+                    )
+                )
+            }
+            updateTypingLine()
+        }
+
         /** Small round icon button for the chat header/composer. */
         private fun iconButton(
             glyph: String,
@@ -5442,6 +5890,11 @@ class MainActivity : AppCompatActivity() {
                 )
                 composerBox.addView(bar)
             }
+            typingView = wrapLabel(
+                "", size = 13f, color = accentCyan
+            ).apply { visibility = View.GONE }
+            composerBox.addView(typingView)
+            updateTypingLine()
             // Compact mention chips.
             val mentionRow = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -5823,6 +6276,8 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
             )
+
+            renderAiActivation(room)
 
             // --- members ---
             content.addView(sectionTitle(s("Anggota", "Members")))
@@ -6800,6 +7255,7 @@ class MainActivity : AppCompatActivity() {
             if (nearBottom && scroll != null) {
                 scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
             }
+            updateTypingLine()
         }
 
 
@@ -7380,6 +7836,7 @@ class MainActivity : AppCompatActivity() {
                     replyToFrom = ""
                     replyToExcerpt = ""
                     persistAll()
+                    trackAiMentions(room, text)
                     afterRoomAction(
                         room, code, raw,
                         s("✓ Terkirim ke room.", "✓ Sent to the room.")
