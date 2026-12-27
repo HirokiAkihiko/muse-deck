@@ -7148,7 +7148,7 @@ class MainActivity : AppCompatActivity() {
                 if (clock.isNotEmpty()) {
                     bubble.addView(
                         TextView(this@MainActivity).apply {
-                            text = if (own) "$clock ✓✓" else clock""
+                            text = if (own) "$clock ✓✓" else clock
                             textSize = 11f
                             gravity = Gravity.END
                             setTextColor(
