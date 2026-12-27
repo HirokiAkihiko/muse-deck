@@ -1,6 +1,6 @@
 [package]
 name = "muse-deck"
-version = "0.5.9"
+version = "0.5.10"
 description = "Many Muse accounts in one lightweight window, with a one-click built-in VPN."
 authors = ["Muse Deck contributors"]
 edition = "2021"

@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { PROVIDERS, providerById } from "./providers";
 import { applyStaticI18n, setUiLanguage, t, uiLanguage, type UiLanguage } from "./i18n";
 import { copyTextToClipboard, initRoomchat } from "./roomchat";
+import { androidRoomsToDesktop, desktopRoomsToAndroid } from "./timdrama-backup-rooms";
 import { renderDramaPage, toAndroidPrefs, fromAndroidPrefs, saveDramaState, loadDramaState, type DramaPageHandle } from "./drama";
 import "./drama.css";
 import { shouldShowWhatsNew, WHATS_NEW_VERSION } from "./whatsnew";
@@ -711,26 +712,7 @@ let dramaHandle: DramaPageHandle | null = null;
 function roomchatForBackup(): Record<string, unknown> {
   let store: Record<string, unknown> = {};
   try { store = JSON.parse(localStorage.getItem("muse-deck.roomchat") || "{}"); } catch { store = {}; }
-  const rooms = Array.isArray(store.rooms) ? store.rooms : [];
-  // Desktop RoomEntry -> Android SavedRoom shape.
-  const saved = rooms.map((r) => {
-    const e = (r ?? {}) as Record<string, unknown>;
-    const memberTokens: Record<string, string> = {};
-    const links = (e.links ?? {}) as Record<string, unknown>;
-    for (const [name, link] of Object.entries(links)) {
-      try {
-        const token = new URL(String(link)).searchParams.get("token");
-        if (token) memberTokens[name] = token;
-      } catch { /* not a link; skip */ }
-    }
-    return {
-      slug: String(e.room ?? ""), title: String(e.title ?? ""),
-      myName: String(e.name ?? ""), myToken: String(e.token ?? ""),
-      myRole: String(e.role ?? ""), mode: String(e.mode ?? "parallel"),
-      closed: e.closed === true, url: "", anon: "", draft: "",
-      lastOpenedMs: 0, memberTokens,
-    };
-  }).filter((r) => r.slug);
+  const saved = desktopRoomsToAndroid(store.rooms);
   let aiActivated = "{}";
   try { aiActivated = localStorage.getItem("muse-deck.roomchat.drama.aiActivated") || "{}"; } catch { /* keep */ }
   return {
@@ -742,28 +724,11 @@ function roomchatForBackup(): Record<string, unknown> {
 function seedRoomchatFromBackup(roomchat: Record<string, unknown>) {
   const url = String(roomchat.url ?? "");
   const anon = String(roomchat.anon ?? "");
-  let saved: Array<Record<string, unknown>> = [];
-  try {
-    const parsed = JSON.parse(String(roomchat.roomsJson ?? "[]"));
-    if (Array.isArray(parsed)) saved = parsed;
-  } catch { saved = []; }
-  // Android SavedRoom -> desktop RoomEntry; memberTokens become
-  // invite links so the existing agent-setup flow can reuse them.
-  const rooms = saved.map((r) => {
-    const slug = String(r.slug ?? "");
-    const links: Record<string, string> = {};
-    const tokens = (r.memberTokens ?? {}) as Record<string, unknown>;
-    for (const [name, token] of Object.entries(tokens)) {
-      if (typeof token === "string" && token) {
-        links[name] = `musedeck://room?room=${encodeURIComponent(slug)}&name=${encodeURIComponent(name)}&token=${encodeURIComponent(token)}&url=${encodeURIComponent(url)}&anon=${encodeURIComponent(anon)}&mode=both`;
-      }
-    }
-    return {
-      room: slug, token: String(r.myToken ?? ""), name: String(r.myName ?? ""),
-      title: String(r.title ?? ""), mode: String(r.mode ?? "parallel"),
-      role: String(r.myRole ?? ""), closed: r.closed === true, links,
-    };
-  }).filter((r) => r.room);
+  let saved: unknown = [];
+  try { saved = JSON.parse(String(roomchat.roomsJson ?? "[]")); } catch { saved = []; }
+  // Exact token reuse: importing on PC must not rotate the
+  // phone's owner/member tokens (see timdrama-backup-rooms.ts).
+  const rooms = androidRoomsToDesktop(saved, url, anon);
   const active = rooms.length
     ? `${rooms[0].room}\n${rooms[0].name}` : "";
   localStorage.setItem("muse-deck.roomchat", JSON.stringify({
@@ -775,6 +740,11 @@ function seedRoomchatFromBackup(roomchat: Record<string, unknown>) {
       "muse-deck.roomchat.drama.aiActivated", roomchat.aiActivated);
   }
 }
+
+window.addEventListener("timdrama-restore-backup", () => {
+  showPanel("drama");
+  dramaBackupDialog(true);
+});
 
 function dramaBackupDialog(importing: boolean) {
   showModal({

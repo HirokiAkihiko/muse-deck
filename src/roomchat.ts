@@ -1438,8 +1438,15 @@ export function isSchemaOutdated(e: unknown): boolean {
   return e instanceof RpcError &&
     (e.status === 404 || /could not find the function|pgrst202|schema cache/i.test(e.detail));
 }
+export function isTokenMismatch(e: unknown): boolean {
+  const detail = String(
+    (e as { detail?: unknown } | null)?.detail ??
+    (e instanceof Error ? e.message : e ?? ""));
+  return detail.includes("invalid room, name, or token");
+}
 function friendly(e: unknown): string {
   if (isSchemaOutdated(e)) return t("roomSchemaOutdated");
+  if (isTokenMismatch(e)) return t("roomTokenMismatch");
   return e instanceof Error ? e.message : String(e);
 }
 
@@ -1588,13 +1595,51 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   const auth = (e: RoomEntry) => ({ p_room: e.room, p_name: e.name, p_token: e.token });
   const role = () => info?.role || active()?.role || "";
   const isClosed = () => info?.closed ?? active()?.closed ?? false;
-  const status = (m: string) => { $("room-status").textContent = m; };
+  const status = (m: string) => {
+    $("room-status").textContent = m;
+    const card = document.getElementById("room-recovery");
+    if (card) {
+      const mismatch = m === t("roomTokenMismatch") ||
+        m.includes("invalid room, name, or token");
+      card.classList.toggle("hidden", !mismatch);
+    }
+  };
   const saveStatus = (m: string) => { $("room-save-status").textContent = m; };
   /** Action outcomes must be visible where the user clicked: the
    *  status line sits at the top of a long page, far from the
    *  danger row, so a failure written only there reads as a dead
    *  button. Toast it as well. */
   const announce = (m: string) => { status(m); toast(m); };
+  document.getElementById("room-recovery-paste")
+    ?.addEventListener("click", () => {
+      const details = document.getElementById("room-join-advanced") as
+        HTMLDetailsElement | null;
+      if (details) details.open = true;
+      const field = input("room-join-link");
+      field.scrollIntoView({ behavior: "smooth", block: "center" });
+      field.focus();
+    });
+  document.getElementById("room-recovery-backup")
+    ?.addEventListener("click", () => {
+      window.dispatchEvent(new CustomEvent("timdrama-restore-backup"));
+    });
+  document.getElementById("room-recovery-diagnostics")
+    ?.addEventListener("click", () => {
+      const entry = active();
+      const text = [
+        "Tim Drama Muse room diagnostics",
+        `room: ${entry?.room ?? "(none)"}`,
+        `title: ${entry?.title ?? ""}`,
+        `name: ${entry?.name ?? ""}`,
+        `role: ${role() || entry?.role || ""}`,
+        `mode: ${entry?.mode ?? ""}`,
+        "error: invalid room, name, or token",
+        "(no tokens or keys included)",
+      ].join("\n");
+      void copyTextToClipboard(text).then((ok) => {
+        if (ok) toast(t("roomRecoveryCopied"));
+      });
+    });
   /** Close/reopen/delete/leave/rename/member-admin/task-edit RPCs
    *  only exist in the newest schema.sql. On an old schema those
    *  buttons must say so at click time instead of opening a confirm
@@ -3895,15 +3940,22 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     if (!link) return "";
     try { return new URL(link).searchParams.get("token") || ""; } catch { return ""; }
   };
+  const reservedMemberName = (entry: RoomEntry, name: string): boolean =>
+    name === entry.name ||
+    DRAMA_ROLES.some((r) => r.short === name) ||
+    members.some((m) => m.name === name && m.role === "owner" && !m.revoked);
   const bridgeNameFor = (
     entry: RoomEntry, accountName: string, accountId?: string,
   ): string => {
     const stored = accountId ? bridgeCfg(entry).memberNames[accountId] : "";
-    if (stored) return stored;
+    // A stored mapping that points at the owner / a drama role
+    // (e.g. seated before this guard, or members had not loaded)
+    // must never be reused: seating would rotate/remove them.
+    if (stored && !reservedMemberName(entry, stored)) return stored;
     let name = bridgeMemberName(accountName);
     const clash = entry === active()
       ? members.find((m) => m.name === name && !m.revoked) : undefined;
-    if (name === entry.name || clash) {
+    if (reservedMemberName(entry, name) || clash) {
       name = `${name}-agent`.slice(0, 64);
     }
     return name;
@@ -3939,13 +3991,11 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       return { name, token: data.token };
     } catch (e) {
       if (!/already exists/i.test(e instanceof Error ? e.message : String(e))) throw e;
-      const data = await rpc(store, "roomchat_rotate_token",
-        { ...auth(entry), p_member_name: name }) as { token?: string; new_token?: string };
-      const token = data?.token || data?.new_token || "";
-      if (!token) throw new Error("no token returned");
-      entry.links[name] = inviteLink(entry, name, token); persist();
-      rememberBridgeName(entry, account.id, name); membersSig = "";
-      return { name, token, rotatedExisting: true };
+      // NEVER auto-rotate here: on a second device this member
+      // may be the phone's owner/agent, and rotating kills its
+      // token instantly (the drama9 PC-login field bug). The
+      // owner can still rotate explicitly in the member list.
+      throw new Error(t("roomMemberExistsNoRotate", { name }));
     }
   }
   const bridgeNames = (entry: RoomEntry) =>
@@ -4017,6 +4067,9 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     const cfg = bridgeCfg(entry);
     if (account) {
       const name = bridgeNameFor(entry, account.name, account.id);
+      if (reservedMemberName(entry, name)) {
+        throw new Error(t("roomProtectedMember", { name }));
+      }
       try {
         await rpc(store, "roomchat_remove_member",
           { ...auth(entry), p_member_name: name });

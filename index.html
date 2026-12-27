@@ -372,6 +372,14 @@
         <span id="room-conn-pill" class="room-pill" role="status"></span>
       </header>
       <p id="room-status" class="note room-status" aria-live="polite"></p>
+      <div id="room-recovery" class="room-card hidden" role="alert">
+        <h3 data-i18n="roomRecoveryTitle">Recover room access</h3>
+        <div class="row-gap">
+          <button id="room-recovery-paste" class="btn btn-primary" type="button" data-i18n="roomRecoveryPaste">Paste invite link &amp; rejoin</button>
+          <button id="room-recovery-backup" class="btn btn-secondary" type="button" data-i18n="roomRecoveryBackup">Restore Tim Drama backup</button>
+          <button id="room-recovery-diagnostics" class="btn btn-secondary" type="button" data-i18n="roomRecoveryDiagnostics">Copy diagnostics (no tokens)</button>
+        </div>
+      </div>
       <div class="room-grid">
         <div class="room-side">
           <section class="room-card room-card-setup" aria-labelledby="room-step1">

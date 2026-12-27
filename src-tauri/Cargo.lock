@@ -2646,7 +2646,7 @@ dependencies = [
 
 [[package]]
 name = "muse-deck"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2 0.5.3",

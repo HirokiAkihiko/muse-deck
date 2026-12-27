@@ -3599,6 +3599,10 @@ class MainActivity : AppCompatActivity() {
         private var openSlug: String? = null
         private var statusMsg: String = ""
         private var statusError: Boolean = false
+        // Server rejected this device's name/token: show the
+        // recovery card (paste invite / restore backup /
+        // diagnostics) instead of a dead-end error banner.
+        private var tokenMismatch: Boolean = false
         private var busy: Boolean = false
         private var loading: Boolean = false
         // Refresh generation: bumped on every refresh start and on
@@ -4078,6 +4082,7 @@ class MainActivity : AppCompatActivity() {
         private fun setStatus(message: String, error: Boolean = false) {
             statusMsg = message
             statusError = error
+            if (!error && message.startsWith("✓")) tokenMismatch = false
             // The status banner sits at the top of a long page;
             // an error from a button far below it read as a dead
             // button. Toast errors where the user tapped too,
@@ -4688,10 +4693,13 @@ class MainActivity : AppCompatActivity() {
                 RpcFailure.ROOM_REJECTED -> {
                     val detail = info.detail
                     when {
-                        detail.contains("invalid room, name, or token") -> s(
-                            "✗ Room menolak: nama/token tidak cocok untuk room ini. Link undangan mungkin sudah diganti tokennya, atau nama kamu di room ini salah. Minta link undangan baru ke pemilik room.",
-                            "✗ The room rejected it: name/token do not match this room. The invite link may have had its token replaced, or your name in this room is wrong. Ask the room owner for a fresh invite link."
-                        )
+                        detail.contains("invalid room, name, or token") -> {
+                            tokenMismatch = true
+                            s(
+                                "✗ Room menolak perangkat ini: nama/token tidak cocok. Token mungkin sudah diganti di perangkat lain, atau HP ini memegang salinan lama. Konfigurasi lokal tidak diubah — pulihkan lewat pilihan di bawah, jangan buat room baru.",
+                                "✗ The room rejected this device: name/token do not match. The token may have been replaced on another device, or this phone holds an old copy. Local config is untouched — recover with the options below instead of creating a new room."
+                            )
+                        }
                         detail.contains("owner cannot leave") -> s(
                             "✗ Pemilik room tidak bisa keluar (room akan kehilangan pemilik). Tutup atau hapus room saja.",
                             "✗ The room owner cannot leave (the room would lose its owner). Close or delete the room instead."
@@ -4878,6 +4886,7 @@ class MainActivity : AppCompatActivity() {
             pendingMediaList.clear()
             mediaProgress = ""
             detailLoaded = false
+            tokenMismatch = false
             oldSchemaWarned = false
             oldSchema = false
             lastInviteName = ""
@@ -6870,6 +6879,73 @@ class MainActivity : AppCompatActivity() {
          * sticky composer. Members/tasks/export live in the
          * manage panel (👥 / ⋮), not as form blocks here.
          */
+        private fun renderRecoveryCard(room: SavedRoom) {
+            if (!tokenMismatch) return
+            val box = cardBox()
+            box.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(12); marginEnd = dp(12)
+                topMargin = dp(8)
+            }
+            box.addView(wrapLabel(
+                s("🔐 Pulihkan akses room", "🔐 Recover room access"),
+                bold = true, color = ink
+            ))
+            box.addView(wrapLabel(s(
+                "Pakai link undangan terbaru untuk nama kamu sendiri (Director/Boz, bukan link peran @Manager dll), atau pulihkan backup Tim Drama yang memuat token terbaru. Room dan akun di HP ini tidak dihapus.",
+                "Use the newest invite link for your own name (Director/Boz, not a @Manager role link), or restore the Tim Drama backup holding the newest token. Rooms and accounts on this phone are not deleted."
+            )))
+            box.addView(fullButton(
+                s("Tempel link undangan & gabung lagi",
+                    "Paste invite link & rejoin"),
+                primary = true
+            ) {
+                val input = EditText(this@MainActivity).apply {
+                    hint = "musedeck://room?…"
+                    setSingleLine(false)
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle(s("Link undangan terbaru",
+                        "Newest invite link"))
+                    .setView(input)
+                    .setNegativeButton(s("Batal", "Cancel"), null)
+                    .setPositiveButton(
+                        s("Gabung lagi", "Rejoin")
+                    ) { _, _ ->
+                        joinLink = input.text.toString().trim()
+                        joinName = room.myName
+                        joinRoom()
+                    }
+                    .show()
+            })
+            box.addView(fullButton(
+                s("Pulihkan backup Tim Drama",
+                    "Restore Tim Drama backup")
+            ) { backupDialog() })
+            box.addView(fullButton(
+                s("Salin diagnostik (tanpa token)",
+                    "Copy diagnostics (no tokens)")
+            ) {
+                copyToClipboard(
+                    listOf(
+                        "Tim Drama Muse room diagnostics",
+                        "room: ${room.slug}",
+                        "title: ${room.title}",
+                        "name: ${room.myName}",
+                        "role: ${room.myRole}",
+                        "mode: ${room.mode}",
+                        "error: invalid room, name, or token",
+                        "(no tokens or keys included)"
+                    ).joinToString("\n"),
+                    s("✓ Diagnostik tersalin (tanpa token).",
+                        "✓ Diagnostics copied (no tokens).")
+                )
+            })
+            content.addView(box)
+        }
+
         private fun renderChat(room: SavedRoom) {
             // --- header bar ---
             val header = LinearLayout(this@MainActivity).apply {
@@ -6956,6 +7032,7 @@ class MainActivity : AppCompatActivity() {
             }
             statusWrap.addView(statusBanner())
             content.addView(statusWrap)
+            renderRecoveryCard(room)
 
             if (room.myName.isBlank()) {
                 val box = cardBox()
@@ -12340,6 +12417,10 @@ class MainActivity : AppCompatActivity() {
                                     ),
                                     error = true
                                 )
+                                // Recovery card is rendered with
+                                // the page, so rebuild once the
+                                // mismatch is known.
+                                if (tokenMismatch) render()
                             }
                         }
                         oldSchema && !oldSchemaWarned -> {
