@@ -251,6 +251,390 @@ export const ROOM_SCENARIOS = [
     } },
 ] as const;
 
+/** Tim Drama roles (Android drama8/9 parity). The short name is
+ *  the room member name and the @mention; the key is the
+ *  roleAssignments key in localStorage `timdrama_pc_state`.
+ *  Fixed on purpose: renaming a role would orphan its member,
+ *  pending-work and activation records. */
+export const DRAMA_ROLES = [
+  { key: "manager", short: "Manager",
+    label: { id: "🎬 Manager", en: "🎬 Manager" },
+    brief: {
+      id: "Kamu Manager tim drama short. Bagi tugas, jaga konsistensi cerita, QC hasil tim, laporkan status episode ke Director. Jangan upload tanpa approve Director.",
+      en: "You are the short-drama team Manager. Split the work, guard story consistency, QC the team's output, report episode status to the Director. Never upload without Director approval.",
+    } },
+  { key: "naskah", short: "Naskah",
+    label: { id: "🎬 Riset & Naskah", en: "🎬 Research & Script" },
+    brief: {
+      id: "Kamu penulis drama short berkelanjutan. Tulis naskah episode 45-60 detik: hook 3 detik pertama, konflik naik, ending cliffhanger, tokoh/kostum konsisten dengan series bible. Sertakan prompt adegan per 15 detik.",
+      en: "You write the ongoing short drama. Write 45-60 second episode scripts: hook in the first 3 seconds, rising conflict, cliffhanger ending, characters/costumes consistent with the series bible. Include a scene prompt per 15 seconds.",
+    } },
+  { key: "video", short: "Produksi",
+    label: { id: "🎬 Produksi Video", en: "🎬 Video Production" },
+    brief: {
+      id: "Kamu produser video drama short. Ubah naskah jadi prompt adegan 15 detik portrait orang realistis untuk render di artflowgen.com (tanpa kredit Flow). Wajah, kostum, dan lokasi tokoh harus konsisten antar adegan.",
+      en: "You produce the short-drama video. Turn the script into 15-second portrait, realistic-person scene prompts rendered at artflowgen.com (no Flow credits). Faces, costumes and locations must stay consistent across scenes.",
+    } },
+  { key: "audio", short: "Audio",
+    label: { id: "🎬 Audio & Musik", en: "🎬 Audio & Music" },
+    brief: {
+      id: "Kamu penata audio drama short. Siapkan dialog/voice over Bahasa Indonesia natural, musik latar tegang, dan sound effect per adegan. Audio harus bersih dan sinkron dengan potongan adegan 15 detik.",
+      en: "You handle short-drama audio. Prepare natural Indonesian dialogue/voice-over, tense background music, and per-scene sound effects. Audio must be clean and in sync with the 15-second scene cuts.",
+    } },
+  { key: "branding", short: "Branding",
+    label: { id: "🎬 Branding & Publikasi", en: "🎬 Branding & Publishing" },
+    brief: {
+      id: "Kamu branding & publikasi drama short. Buat judul cliffhanger, thumbnail yang terbaca di HP, deskripsi, tag, dan jadwal upload episode. Jangan upload sebelum Director approve.",
+      en: "You handle branding & publishing. Make cliffhanger titles, phone-readable thumbnails, descriptions, tags, and the episode upload schedule. Never upload before the Director approves.",
+    } },
+] as const;
+export type DramaRole = (typeof DRAMA_ROLES)[number];
+
+/** Mention chips above the composer, in chip order. Clicking one
+ *  only fills the composer — it never sends. */
+export const DRAMA_MENTIONS = [
+  ...DRAMA_ROLES.map((r) => `@${r.short}`), "@all",
+] as const;
+
+/** Append a mention to the composer draft (Android parity:
+ *  always appends, one separating space, trailing space so the
+ *  owner keeps typing). Pure: the caller fills, never sends. */
+export function insertMention(current: string, mention: string): string {
+  const sep = !current.trim() || current.endsWith(" ") ||
+    current.endsWith("\n") ? "" : " ";
+  return `${current}${sep}${mention} `;
+}
+
+/** Roles an owner message calls: direct @Role, or every role
+ *  for @all/@everyone. When `presentShorts` is given only roles
+ *  actually in the room count, so pending-work never tracks a
+ *  member that does not exist. Word-boundary aware: "@Managerx"
+ *  and "a@Manager" call nobody. */
+/** Roles called by name (@Manager), present or not: a direct
+ *  call to a role that has not joined yet still tracks pending
+ *  work and warns, exactly like Android. */
+export function directMentionedDramaRoles(text: string): string[] {
+  const lower = text.toLowerCase();
+  return DRAMA_ROLES.filter((role) => new RegExp(
+    `(?<![\\p{L}\\p{N}_.-])@${role.short.toLowerCase()}` +
+    `(?![\\p{L}\\p{N}_.-])`, "u").test(lower))
+    .map((role) => role.short);
+}
+export function mentionedDramaRoles(
+  text: string, presentShorts?: readonly string[],
+): string[] {
+  const present = presentShorts
+    ? new Set(presentShorts.map((s) => s.toLowerCase())) : null;
+  const wanted = (short: string) =>
+    !present || present.has(short.toLowerCase());
+  const out: string[] = [];
+  if (/(?<![\p{L}\p{N}_.-])@(all|everyone)(?![\p{L}\p{N}_.-])/u
+    .test(text.toLowerCase())) {
+    for (const role of DRAMA_ROLES) {
+      if (wanted(role.short)) out.push(role.short);
+    }
+  }
+  for (const short of directMentionedDramaRoles(text)) {
+    if (wanted(short) && !out.includes(short)) out.push(short);
+  }
+  return out;
+}
+
+// ---- episode progress (Android DramaProgress parity) ----------
+// Stage state: 0 = Belum, 1 = Proses, 2 = Selesai. Server task
+// statuses are open/doing/blocked/done; blocked counts as Proses.
+export const EPISODE_STAGES = [
+  "Brief", "Naskah", "Adegan", "Audio",
+  "Thumbnail", "QC", "Approve Director", "Upload",
+] as const;
+export type StageState = 0 | 1 | 2;
+
+export function episodeTaskTitle(stage: string): string {
+  return `🎬 Episode · ${stage}`;
+}
+export function stageFromTaskTitle(title: string): string | null {
+  const prefix = "🎬 Episode · ";
+  if (!title.startsWith(prefix)) return null;
+  const stage = title.slice(prefix.length).trim();
+  return (EPISODE_STAGES as readonly string[]).includes(stage)
+    ? stage : null;
+}
+export function stageToTaskStatus(state: number): string {
+  return state === 1 ? "doing" : state === 2 ? "done" : "open";
+}
+export function taskStatusToStage(status: string): StageState {
+  return status === "doing" || status === "blocked" ? 1
+    : status === "done" ? 2 : 0;
+}
+/** Chip click cycle: Belum -> Proses -> Selesai -> Belum. */
+export function nextStageState(state: number): StageState {
+  return ((state + 1) % 3) as StageState;
+}
+
+export interface EpisodeProgress {
+  done: number; total: number; percent: number;
+  /** First Proses stage, else first not-Selesai; null = all done. */
+  currentStage: string | null;
+}
+export function episodeProgress(
+  states: Record<string, number>,
+): EpisodeProgress {
+  const done = EPISODE_STAGES.filter((s) => states[s] === 2).length;
+  const current = EPISODE_STAGES.find((s) => states[s] === 1) ??
+    EPISODE_STAGES.find((s) => (states[s] ?? 0) !== 2) ?? null;
+  return {
+    done, total: EPISODE_STAGES.length,
+    percent: Math.floor(done * 100 / EPISODE_STAGES.length),
+    currentStage: current,
+  };
+}
+
+/** Local stage board merged with the room's episode tasks: a
+ *  server task wins for its stage (every member sees it), a
+ *  stage without a task follows the local board. */
+export function mergedStageStates(
+  local: Record<string, number>,
+  tasks: ReadonlyArray<{ title: string; status: string }>,
+): Record<string, StageState> {
+  const merged: Record<string, StageState> = {};
+  for (const stage of EPISODE_STAGES) {
+    const v = local[stage];
+    merged[stage] = v === 1 || v === 2 ? v : 0;
+  }
+  for (const task of tasks) {
+    const stage = stageFromTaskTitle(task.title);
+    if (stage) merged[stage] = taskStatusToStage(task.status || "open");
+  }
+  return merged;
+}
+
+/** The desktop Drama page's local state (`timdrama_pc_state`).
+ *  Parsed tolerantly — stage values may be 0/1/2 or words,
+ *  assignments an account id or an {accountId} object — because
+ *  a half-written value must never blank the progress strip. */
+export interface TimdramaPcState {
+  episodeTitle: string;
+  stageStates: Record<string, StageState>;
+  roleAssignments: Record<string, string>;
+  updatedAt: number | null;
+}
+function stageStateValue(v: unknown): StageState {
+  if (v === 1 || v === 2) return v;
+  if (typeof v === "string") {
+    const s = v.trim().toLowerCase();
+    if (s === "1" || s === "doing" || s === "proses" ||
+        s === "blocked") return 1;
+    if (s === "2" || s === "done" || s === "selesai") return 2;
+  }
+  return 0;
+}
+export function parseTimdramaPcState(raw: unknown): TimdramaPcState {
+  const out: TimdramaPcState = {
+    episodeTitle: "", stageStates: {}, roleAssignments: {},
+    updatedAt: null,
+  };
+  for (const stage of EPISODE_STAGES) out.stageStates[stage] = 0;
+  if (!raw || typeof raw !== "object") return out;
+  const r = raw as Record<string, unknown>;
+  const title = r.episodeTitle ?? r.episode_title;
+  if (typeof title === "string") out.episodeTitle = title.trim();
+  const stages = (r.stageStates ?? r.episode_stages) as
+    Record<string, unknown> | undefined;
+  if (stages && typeof stages === "object") {
+    for (const stage of EPISODE_STAGES) {
+      out.stageStates[stage] = stageStateValue(stages[stage]);
+    }
+  }
+  const assign = (r.roleAssignments ?? r.role_assignments) as
+    Record<string, unknown> | undefined;
+  if (assign && typeof assign === "object") {
+    for (const role of DRAMA_ROLES) {
+      const v = assign[role.key] ?? assign[role.short];
+      const id = typeof v === "string" ? v
+        : v && typeof v === "object"
+          ? String((v as Record<string, unknown>).accountId ??
+              (v as Record<string, unknown>).account_id ??
+              (v as Record<string, unknown>).id ?? "")
+          : "";
+      if (id) out.roleAssignments[role.key] = id;
+    }
+  }
+  const upd = r.updatedAt ?? r.episodeUpdatedAt ??
+    r.episode_updated_at ?? r.stageUpdatedAt ?? r.lastUpdated;
+  const ms = typeof upd === "number" ? upd
+    : typeof upd === "string" ? Date.parse(upd) : NaN;
+  if (Number.isFinite(ms) && ms > 0) out.updatedAt = ms;
+  return out;
+}
+
+// ---- role work status ------------------------------------------
+// working = mentioned, no reply yet, < 10 min; late = same at
+// >= 10 min; replied = a reply after the call; then honest
+// presence: ready = standby, polling/listening = periodic
+// check, anything else = offline / not active yet.
+export type RoleWork = "working" | "late" | "replied" |
+  "ready" | "polling" | "offline" | "not-member";
+export const ROLE_LATE_AFTER_MS = 10 * 60 * 1000;
+
+export function deriveRoleWorkStatus(opts: {
+  pendingSinceMs: number | null;
+  lastReplyMs: number | null;
+  presence: MemberPresence | null;
+  memberExists: boolean;
+  nowMs: number;
+}): RoleWork {
+  const { pendingSinceMs, lastReplyMs, presence, memberExists,
+    nowMs } = opts;
+  if (pendingSinceMs != null &&
+      (lastReplyMs == null || lastReplyMs < pendingSinceMs)) {
+    return nowMs - pendingSinceMs >= ROLE_LATE_AFTER_MS
+      ? "late" : "working";
+  }
+  if (!memberExists) return "not-member";
+  if (lastReplyMs != null) return "replied";
+  if (presence === "ready") return "ready";
+  if (presence === "polling" || presence === "listening") {
+    return "polling";
+  }
+  return "offline";
+}
+
+/** One unanswered Director call. `baselineId` is the last room
+ *  message id before the call was sent: only a reply after it
+ *  clears the pending entry, never an older message. */
+export interface PendingWork { since: number; baseline: number }
+export const pendingWorkKey = (room: string, roleShort: string) =>
+  `${room}|${roleShort}`;
+
+export function parsePendingWork(
+  raw: unknown,
+): Record<string, PendingWork> {
+  const out: Record<string, PendingWork> = {};
+  let value = raw;
+  if (typeof raw === "string") {
+    try { value = JSON.parse(raw || "{}"); } catch { return out; }
+  }
+  if (!value || typeof value !== "object") return out;
+  for (const [key, v] of Object.entries(
+    value as Record<string, unknown>)) {
+    if (!v || typeof v !== "object") continue;
+    const since = Number((v as Record<string, unknown>).since);
+    const baseline = Number(
+      (v as Record<string, unknown>).baseline);
+    if (!Number.isFinite(since) || since <= 0) continue;
+    out[key] = {
+      since,
+      baseline: Number.isFinite(baseline) && baseline > 0
+        ? baseline : 0,
+    };
+  }
+  return out;
+}
+
+/** Drop pending entries this room's roles have answered (a
+ *  message from the role with id > baseline). Returns the
+ *  surviving map and the cleared keys; input is not mutated. */
+export function clearPendingForReplies(
+  pending: Record<string, PendingWork>,
+  room: string,
+  messages: ReadonlyArray<{ id: number; from: string }>,
+): { pending: Record<string, PendingWork>; cleared: string[] } {
+  const next = { ...pending };
+  const cleared: string[] = [];
+  for (const [key, work] of Object.entries(pending)) {
+    const slug = key.slice(0, key.lastIndexOf("|"));
+    const name = key.slice(key.lastIndexOf("|") + 1);
+    if (slug !== room) continue;
+    const answered = messages.some((m) =>
+      typeof m.from === "string" &&
+      m.from.toLowerCase() === name.toLowerCase() &&
+      Number(m.id) > work.baseline);
+    if (answered) { delete next[key]; cleared.push(key); }
+  }
+  return { pending: next, cleared };
+}
+
+// ---- AI activation per role -------------------------------------
+// Activation is a persisted fact (setup delivered to the
+// assigned account), not momentary presence: standby expiring
+// must not flip an active role back to "belum aktif". It is
+// bound to room+role+account, so reassigning the role resets
+// it — the new account never inherits the old one's setup.
+export type AiActivation = "not-assigned" | "not-activated" |
+  "member-no-setup" | "active-ready" | "active-polling" |
+  "active-offline";
+
+export function aiActivationStatus(opts: {
+  assigned: boolean;
+  memberExists: boolean;
+  presence: MemberPresence | null;
+  persistedActivated: boolean;
+  hasReplied: boolean;
+}): AiActivation {
+  if (!opts.assigned) return "not-assigned";
+  const activated = opts.persistedActivated || opts.hasReplied ||
+    opts.presence === "ready" || opts.presence === "polling";
+  if (activated && opts.presence === "ready") return "active-ready";
+  if (activated && opts.presence === "polling") {
+    return "active-polling";
+  }
+  if (activated) return "active-offline";
+  return opts.memberExists ? "member-no-setup" : "not-activated";
+}
+
+export interface AiActivationRecord { accountId: string; at: number }
+export function parseAiActivations(
+  raw: unknown,
+): Record<string, AiActivationRecord> {
+  const out: Record<string, AiActivationRecord> = {};
+  let value = raw;
+  if (typeof raw === "string") {
+    try { value = JSON.parse(raw || "{}"); } catch { return out; }
+  }
+  if (!value || typeof value !== "object") return out;
+  for (const [key, v] of Object.entries(
+    value as Record<string, unknown>)) {
+    if (!v || typeof v !== "object") continue;
+    const accountId = String(
+      (v as Record<string, unknown>).accountId ?? "");
+    const at = Number((v as Record<string, unknown>).at);
+    if (!accountId) continue;
+    out[key] = { accountId, at: Number.isFinite(at) ? at : 0 };
+  }
+  return out;
+}
+
+/** A stored activation only counts for the account that
+ *  received the setup; a different assigned account resets. */
+export function activationBelongsToAccount(
+  storedAccountId: string | null | undefined,
+  currentAccountId: string | null | undefined,
+): boolean {
+  return !!storedAccountId && !!currentAccountId &&
+    storedAccountId === currentAccountId;
+}
+
+/** Setup text for one role: the existing both-active roomchat
+ *  instruction plus the role brief, so one paste into the
+ *  assigned account's chat activates it in the group. */
+export function dramaRoleSetupText(
+  role: DramaRole, inviteLink: string, lang: string,
+): string {
+  const brief = lang === "id" ? role.brief.id : role.brief.en;
+  const label = lang === "id" ? role.label.id : role.label.en;
+  const tail = lang === "id"
+    ? `Peranmu di tim: ${label}. ${brief} Director memanggilmu dengan @${role.short} atau @all di room ini; balas di room sebagai ${role.short}, singkat dan langsung ke hasil. Jangan memanggil agen lain berulang-ulang; satu balasan per panggilan.`
+    : `Your team role: ${label}. ${brief} The Director calls you with @${role.short} or @all in this room; reply in the room as ${role.short}, brief and result-first. Do not repeatedly call other agents; one reply per call.`;
+  return `${setupInstruction(role.short, inviteLink, lang, "both")}\n${tail}`;
+}
+
+/** Local HH:mm for work/progress labels. */
+export function formatClockHHmm(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 interface RoomMedia {
   id: string; kind: string; mime: string; name: string;
   size: number; sha256: string;
@@ -954,7 +1338,7 @@ function b64ToBytes(b64: string): Uint8Array {
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
 }
-interface RoomTask { id: number; title: string; status: string; assignee?: string | null }
+interface RoomTask { id: number; title: string; status: string; assignee?: string | null; updated_at?: string }
 const LS = "muse-deck.roomchat";
 const LS_PROMPTS = "muse-deck.prompts";
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
@@ -1510,6 +1894,8 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     }
     document.querySelectorAll<HTMLButtonElement>("[data-scenario]")
       .forEach((b) => { b.disabled = blocked; });
+    document.querySelectorAll<HTMLButtonElement>("[data-drama-mention]")
+      .forEach((b) => { b.disabled = blocked; });
     ($("room-input") as HTMLTextAreaElement).disabled = blocked;
     ($("room-send") as HTMLButtonElement).disabled = blocked || mediaUploading;
     ($("room-attach") as HTMLButtonElement).disabled = blocked || mediaUploading;
@@ -1632,6 +2018,8 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     renderTasks();
     renderChatHead();
     renderBridge();
+    renderDramaProgress();
+    renderDramaAi();
   }
 
   function resetRoomView() {
@@ -2850,6 +3238,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       first?.remove();
     }
     if (!appended) return;
+    noteDramaMessages(entry, messages);
     if (nearBottom || ownAppended) {
       box.scrollTop = box.scrollHeight;
       unseenCount = 0;
@@ -3212,14 +3601,25 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     const field = $("room-input") as HTMLTextAreaElement;
     const body = field.value.trim();
     if (attachments.length && replyTo) { announce(t("roomQuoteMediaBlocked")); return; }
-    if (attachments.length) { await sendMedia(entry, body); return; }
+    if (attachments.length) {
+      const baseline = lastMessageId;
+      await sendMedia(entry, body);
+      // Caption rode the first file; only a fully sent queue
+      // counts as the Director calling the roles.
+      if (body && !attachments.length) {
+        trackDramaMentions(entry, body, baseline);
+      }
+      return;
+    }
     if (!body) return;
     busy("room-send", true, t("roomSending"));
+    const baseline = lastMessageId;
     try {
       await rpc(store, "roomchat_post", {
         ...auth(entry), p_body: body,
         p_reply_to: replyTo?.id ?? null, p_client_id: rand(8),
       });
+      trackDramaMentions(entry, body, baseline);
       replyTo = null;
       field.value = "";
       status("");
@@ -3750,6 +4150,567 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     ($("room-input") as HTMLTextAreaElement).focus();
   });
   renderScenarios();
+
+  // ---- Tim Drama group parity (Android drama8/9) ----------------
+  // Mention chips, episode progress strip + role work chips, and
+  // per-role AI activation, injected into the existing room page
+  // (index.html/styles untouched, like the export bar). Drama
+  // labels are bilingual inline (ds) because they are not shell
+  // strings in i18n.ts; role/stage names stay fixed.
+  const LS_TIMDRAMA = "timdrama_pc_state";
+  const LS_DRAMA_PENDING = "muse-deck.roomchat.drama.pending";
+  const LS_DRAMA_AI = "muse-deck.roomchat.drama.aiActivated";
+  const LS_DRAMA_EXPANDED = "muse-deck.roomchat.drama.progressExpanded";
+  const ds = (id: string, en: string) =>
+    getUiLanguage() === "id" ? id : en;
+  let dramaPending = parsePendingWork(
+    localStorage.getItem(LS_DRAMA_PENDING));
+  const saveDramaPending = () => localStorage.setItem(
+    LS_DRAMA_PENDING, JSON.stringify(dramaPending));
+  let dramaExpanded =
+    localStorage.getItem(LS_DRAMA_EXPANDED) !== "0";
+  let dramaSig = "";
+  let dramaAiSig = "";
+  let dramaStageBusy = false;
+  const dramaBusyRoles = new Set<string>();
+
+  const timdramaRaw = () => localStorage.getItem(LS_TIMDRAMA) || "";
+  const timdramaState = (): TimdramaPcState => {
+    try { return parseTimdramaPcState(JSON.parse(timdramaRaw() || "{}")); }
+    catch { return parseTimdramaPcState(null); }
+  };
+  /** Persist one stage locally, preserving every other field the
+   *  Drama page keeps in timdrama_pc_state. */
+  const saveTimdramaStage = (stage: string, state: StageState) => {
+    let raw: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(timdramaRaw() || "{}") as unknown;
+      if (parsed && typeof parsed === "object") {
+        raw = parsed as Record<string, unknown>;
+      }
+    } catch { raw = {}; }
+    const stages = raw.stageStates && typeof raw.stageStates === "object"
+      ? { ...(raw.stageStates as Record<string, unknown>) } : {};
+    stages[stage] = state;
+    raw.stageStates = stages;
+    raw.updatedAt = Date.now();
+    raw.episodeUpdatedAt = raw.updatedAt;
+    localStorage.setItem(LS_TIMDRAMA, JSON.stringify(raw));
+  };
+  const dramaMember = (short: string) => members.find((m) =>
+    !m.revoked && m.name.toLowerCase() === short.toLowerCase());
+  const dramaLastReplyMs = (entry: RoomEntry, short: string):
+    number | null => {
+    let best: number | null = null;
+    for (const m of recentByRoom.get(entryKey(entry)) || []) {
+      if (typeof m.from !== "string" ||
+          m.from.toLowerCase() !== short.toLowerCase()) continue;
+      const ms = m.created_at ? Date.parse(m.created_at) : NaN;
+      if (Number.isFinite(ms) && (best == null || ms > best)) {
+        best = ms;
+      }
+    }
+    return best;
+  };
+  const dramaHasReplied = (entry: RoomEntry, short: string) =>
+    (recentByRoom.get(entryKey(entry)) || []).some((m) =>
+      typeof m.from === "string" &&
+      m.from.toLowerCase() === short.toLowerCase());
+
+  // Progress strip under the room chat header.
+  const dramaProgressBox = document.createElement("div");
+  dramaProgressBox.id = "room-drama-progress";
+  dramaProgressBox.className = "room-drama-progress";
+  dramaProgressBox.style.cssText =
+    "flex:none;border-bottom:1px solid var(--hairline);" +
+    "padding:8px 0 10px;display:flex;flex-direction:column;gap:6px";
+  const dramaChatHead = typeof document.querySelector === "function"
+    ? document.querySelector(".room-chat-head") : null;
+  dramaChatHead?.after?.(dramaProgressBox);
+
+  // Mention chips directly above the composer.
+  const dramaMentionRow = document.createElement("div");
+  dramaMentionRow.id = "room-drama-mentions";
+  dramaMentionRow.className = "room-scenarios room-drama-mentions";
+  dramaMentionRow.innerHTML = DRAMA_MENTIONS.map((mention) =>
+    `<button class="mini-btn" type="button" ` +
+    `data-drama-mention="${esc(mention)}" ` +
+    `style="border:1px solid var(--hairline);border-radius:980px;` +
+    `padding:5px 12px;font-size:.8125rem">${esc(mention)}</button>`,
+  ).join("");
+  const dramaComposer = typeof document.querySelector === "function"
+    ? document.querySelector(".room-composer") : null;
+  dramaComposer?.before?.(dramaMentionRow);
+  dramaMentionRow.addEventListener("click", (ev) => {
+    const btn = (ev.target as HTMLElement)
+      .closest<HTMLButtonElement>("[data-drama-mention]");
+    if (!btn || btn.disabled) return;
+    const field = $("room-input") as HTMLTextAreaElement;
+    // Fill only — sending stays the owner's explicit tap.
+    field.value = insertMention(field.value, btn.dataset.dramaMention || "");
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+  });
+
+  // AI activation inside the members/manage card, right after
+  // the tick-account setup it reuses.
+  const dramaAiBox = document.createElement("div");
+  dramaAiBox.id = "room-drama-ai";
+  $("room-bridge-status")?.after?.(dramaAiBox);
+
+  function dramaRoleChipLabel(
+    entry: RoomEntry, role: DramaRole, nowMs: number,
+  ): string | null {
+    const member = dramaMember(role.short);
+    if (!member) return null;
+    const pending = dramaPending[pendingWorkKey(entry.room, role.short)];
+    const repliedMs = dramaLastReplyMs(entry, role.short);
+    const work = deriveRoleWorkStatus({
+      pendingSinceMs: pending?.since ?? null,
+      lastReplyMs: repliedMs,
+      presence: memberPresence(member, nowMs),
+      memberExists: true,
+      nowMs,
+    });
+    switch (work) {
+      case "working": return ds(
+        `⏳ @${role.short} bekerja sejak ${formatClockHHmm(pending!.since)}`,
+        `⏳ @${role.short} working since ${formatClockHHmm(pending!.since)}`);
+      case "late": return ds(
+        `⚠ @${role.short} belum balas sejak ${formatClockHHmm(pending!.since)}`,
+        `⚠ @${role.short} no reply since ${formatClockHHmm(pending!.since)}`);
+      case "replied": return ds(
+        `✅ @${role.short} balas ${formatClockHHmm(repliedMs!)}`,
+        `✅ @${role.short} replied ${formatClockHHmm(repliedMs!)}`);
+      case "ready": return `● @${role.short} standby`;
+      case "polling": return ds(
+        `◔ @${role.short} cek berkala`,
+        `◔ @${role.short} periodic check`);
+      default: return ds(
+        `○ @${role.short} offline`, `○ @${role.short} offline`);
+    }
+  }
+
+  function renderDramaProgress() {
+    const entry = active();
+    const nowMs = Date.now();
+    const sig = JSON.stringify([
+      entry?.room ?? "", dramaExpanded, getUiLanguage(),
+      timdramaRaw(), dramaPending, role(), isClosed(),
+      tasks.filter((x) => stageFromTaskTitle(x.title))
+        .map((x) => [x.title, x.status, x.updated_at ?? ""]),
+      members.filter((m) => !m.revoked).map((m) =>
+        [m.name, m.online, m.note, m.lastSeenAt]),
+      entry ? DRAMA_ROLES.map((r) =>
+        dramaLastReplyMs(entry, r.short)) : [],
+      // Minute bucket: working -> late flips at 10 min and the
+      // footer clock ticks even when nothing else changes.
+      Math.floor(nowMs / 60000),
+    ]);
+    if (sig === dramaSig) return;
+    dramaSig = sig;
+    dramaProgressBox.classList.toggle("hidden", !entry);
+    if (!entry) { dramaProgressBox.innerHTML = ""; return; }
+    const local = timdramaState();
+    const states = mergedStageStates(local.stageStates, tasks);
+    const progress = episodeProgress(states);
+    const titleLine = `${ds("📊 Progres", "📊 Progress")} ` +
+      `${progress.percent}%` +
+      (local.episodeTitle ? ` · ${local.episodeTitle}` : "") +
+      ` · ${progress.currentStage
+        ? ds(`sekarang: ${progress.currentStage}`,
+            `now: ${progress.currentStage}`)
+        : ds("semua selesai 🎉", "all done 🎉")}`;
+    const head =
+      `<div style="display:flex;align-items:center;gap:8px">` +
+      `<strong style="flex:1;min-width:0;overflow-wrap:anywhere;` +
+      `font-size:.875rem">${esc(titleLine)}</strong>` +
+      `<button class="mini-btn" type="button" data-drama-toggle ` +
+      `aria-expanded="${dramaExpanded}">${esc(dramaExpanded
+        ? ds("Sembunyikan ▴", "Hide ▴") : ds("Lihat ▾", "Show ▾"))}` +
+      `</button></div>`;
+    if (!dramaExpanded) { dramaProgressBox.innerHTML = head; return; }
+    const bar = `<div style="display:flex;gap:3px;height:8px" ` +
+      `role="img" aria-label="${esc(titleLine)}">` +
+      EPISODE_STAGES.map((stage) => {
+        const state = states[stage];
+        const color = state === 2 ? "var(--accent)"
+          : state === 1 ? "#7C3AED" : "var(--fill)";
+        return `<span style="flex:1;border-radius:4px;` +
+          `background:${color}"></span>`;
+      }).join("") + `</div>`;
+    const stageName = (state: StageState) => state === 2
+      ? ds("Selesai", "Done") : state === 1
+        ? ds("Proses", "In progress") : ds("Belum", "Not started");
+    const blocked = isClosed() || role() === "observer" ||
+      dramaStageBusy;
+    const chips = `<div style="display:flex;flex-wrap:wrap;gap:6px">` +
+      EPISODE_STAGES.map((stage) => {
+        const state = states[stage];
+        const mark = state === 2 ? "✅" : state === 1 ? "⏳" : "⬜";
+        const label = `${mark} ${stage}`;
+        const hint = ds(
+          `${stage}: ${stageName(state)} — ketuk untuk ubah ` +
+            `(Belum → Proses → Selesai)`,
+          `${stage}: ${stageName(state)} — tap to change ` +
+            `(Not started → In progress → Done)`);
+        return `<button class="mini-btn" type="button" ` +
+          `data-drama-stage="${esc(stage)}" ${blocked ? "disabled" : ""} ` +
+          `title="${esc(hint)}" aria-label="${esc(hint)}" ` +
+          `style="border:1px solid var(--hairline);` +
+          `border-radius:980px;padding:5px 12px;font-size:.75rem">` +
+          `${esc(label)}</button>`;
+      }).join("") + `</div>`;
+    const roleChips = DRAMA_ROLES
+      .map((r) => dramaRoleChipLabel(entry, r, nowMs))
+      .filter((x): x is string => !!x);
+    const roleRow = roleChips.length
+      ? `<div style="display:flex;flex-wrap:wrap;gap:6px">` +
+        roleChips.map((label) =>
+          `<span style="background:var(--fill);border-radius:980px;` +
+          `padding:4px 10px;font-size:.75rem;color:var(--ink-2)">` +
+          `${esc(label)}</span>`).join("") + `</div>`
+      : "";
+    const taskUpdated = tasks
+      .filter((x) => stageFromTaskTitle(x.title) && x.updated_at)
+      .map((x) => Date.parse(x.updated_at!))
+      .filter((ms) => Number.isFinite(ms));
+    const updatedMs = Math.max(local.updatedAt ?? 0,
+      ...taskUpdated, 0) || nowMs;
+    const foot = `<p class="note" style="margin:0">` +
+      `${esc(ds("Render: artflowgen.com (tanpa kredit Flow)",
+        "Render: artflowgen.com (no Flow credits)"))} · ` +
+      `${esc(ds(`diperbarui ${formatClockHHmm(updatedMs)}`,
+        `updated ${formatClockHHmm(updatedMs)}`))}</p>`;
+    dramaProgressBox.innerHTML = head + bar + chips + roleRow + foot;
+  }
+
+  /** Stage chip tap: persist locally, then sync the room task
+   *  "🎬 Episode · <stage>" (create when absent) so every member
+   *  sees it. Server task status wins on the next poll. */
+  async function cycleDramaStage(stage: string) {
+    const entry = active();
+    if (!entry || dramaStageBusy) return;
+    if (isClosed() || role() === "observer") {
+      announce(ds(
+        "Pengamat/room tertutup tidak bisa mengubah progres.",
+        "Observers/a closed room cannot change progress."));
+      return;
+    }
+    const states = mergedStageStates(timdramaState().stageStates, tasks);
+    const next = nextStageState(states[stage] ?? 0);
+    const status = stageToTaskStatus(next);
+    const title = episodeTaskTitle(stage);
+    saveTimdramaStage(stage, next);
+    // Optimistic task mirror: merged states let the server task
+    // win, so without this the chip would not move until the
+    // RPC + poll round-trip finished.
+    const existing = tasks.find((x) => x.title === title);
+    const prevStatus = existing?.status;
+    if (existing) existing.status = status;
+    else tasks = [...tasks, { id: -1, title, status }];
+    tasksSig = ""; dramaSig = "";
+    dramaStageBusy = true;
+    renderTasks(); renderDramaProgress();
+    try {
+      if (existing && existing.id > 0) {
+        await rpc(store, "roomchat_task_update", {
+          ...auth(entry), p_task_id: existing.id,
+          p_status: status, p_assignee_name: null,
+        });
+      } else {
+        const data = await rpc(store, "roomchat_task_create", {
+          ...auth(entry), p_title: title,
+          p_detail: ds("Tahap episode Tim Drama",
+            "Tim Drama episode stage"),
+          p_assignee_name: null,
+        }) as { id?: number } | null;
+        const newId = Number(data?.id);
+        if (Number.isFinite(newId) && newId > 0 && status !== "open") {
+          await rpc(store, "roomchat_task_update", {
+            ...auth(entry), p_task_id: newId,
+            p_status: status, p_assignee_name: null,
+          });
+        }
+      }
+      void poll(true);
+    } catch (e) {
+      // Local board keeps the tap; the server task (if any) wins
+      // the display again after resync, and the error is shown
+      // where the owner tapped. Undo the optimistic mirror so a
+      // failed sync never reads as synced.
+      if (existing && prevStatus) existing.status = prevStatus;
+      else tasks = tasks.filter((x) => x.title !== title || x.id > 0);
+      tasksSig = "";
+      renderTasks();
+      noteActionError(e);
+      void poll(true);
+    } finally {
+      dramaStageBusy = false;
+      dramaSig = "";
+      renderDramaProgress();
+    }
+  }
+  dramaProgressBox.addEventListener("click", (ev) => {
+    const toggle = (ev.target as HTMLElement)
+      .closest<HTMLButtonElement>("[data-drama-toggle]");
+    if (toggle) {
+      dramaExpanded = !dramaExpanded;
+      localStorage.setItem(LS_DRAMA_EXPANDED,
+        dramaExpanded ? "1" : "0");
+      dramaSig = "";
+      renderDramaProgress();
+      return;
+    }
+    const chip = (ev.target as HTMLElement)
+      .closest<HTMLButtonElement>("[data-drama-stage]");
+    if (chip && !chip.disabled && chip.dataset.dramaStage) {
+      void cycleDramaStage(chip.dataset.dramaStage);
+    }
+  });
+
+  /** After the Director sends: track mentioned role members as
+   *  pending work (persisted, baseline = last message id before
+   *  the call) and warn about roles that cannot reply yet. */
+  function trackDramaMentions(
+    entry: RoomEntry, text: string, baselineId: number,
+  ) {
+    if (role() && role() !== "owner") return;
+    const present = DRAMA_ROLES
+      .filter((r) => dramaMember(r.short)).map((r) => r.short);
+    // @all calls present members only; a direct @Role call
+    // tracks (and warns) even before that role joins, like
+    // Android trackAiMentions.
+    const targets = [...new Set([
+      ...mentionedDramaRoles(text, present),
+      ...directMentionedDramaRoles(text),
+    ])];
+    if (!targets.length) return;
+    const now = Date.now();
+    const inactive: string[] = [];
+    for (const short of targets) {
+      dramaPending[pendingWorkKey(entry.room, short)] = {
+        since: now, baseline: baselineId,
+      };
+      const member = dramaMember(short);
+      const presence = member ? memberPresence(member, now) : null;
+      if (presence !== "ready" && presence !== "polling") {
+        inactive.push(short);
+      }
+    }
+    saveDramaPending();
+    dramaSig = "";
+    renderDramaProgress();
+    if (inactive.length) {
+      announce(ds(
+        `⚠ ${inactive.map((n) => `@${n}`).join(", ")} belum aktif/siap balas. Aktifkan di Anggota & kelola → 🤖 AI balas di grup.`,
+        `⚠ ${inactive.map((n) => `@${n}`).join(", ")} not active/ready yet. Activate under Members & manage → 🤖 AI replies in the group.`));
+    }
+  }
+
+  /** A role reply after its baseline clears pending work —
+   *  including pending left over from before an app restart,
+   *  because the first poll replays room history. */
+  function noteDramaMessages(
+    entry: RoomEntry, messages: RoomMessage[],
+  ) {
+    const { pending, cleared } = clearPendingForReplies(
+      dramaPending, entry.room,
+      messages.map((m) => ({
+        id: Number(m?.id) || 0,
+        from: typeof m?.from === "string" ? m.from : "",
+      })));
+    if (!cleared.length) return;
+    dramaPending = pending;
+    saveDramaPending();
+    dramaSig = "";
+    renderDramaProgress();
+  }
+
+  function renderDramaAi() {
+    const entry = active();
+    const local = timdramaState();
+    const activations = parseAiActivations(
+      localStorage.getItem(LS_DRAMA_AI));
+    const accounts = getAccounts();
+    const sig = JSON.stringify([
+      entry?.room ?? "", getUiLanguage(), timdramaRaw(),
+      localStorage.getItem(LS_DRAMA_AI) ?? "", role(), isClosed(),
+      accounts.map((a) => [a.id, a.name, a.sleeping]),
+      members.filter((m) => !m.revoked).map((m) =>
+        [m.name, m.online, m.note, m.lastSeenAt]),
+      entry ? DRAMA_ROLES.map((r) =>
+        dramaHasReplied(entry, r.short)) : [],
+      [...dramaBusyRoles],
+      Math.floor(Date.now() / 60000),
+    ]);
+    if (sig === dramaAiSig) return;
+    dramaAiSig = sig;
+    const blocked = !entry || isClosed() ||
+      (!!role() && role() !== "owner");
+    const rows = DRAMA_ROLES.map((roleDef) => {
+      const assignedId = local.roleAssignments[roleDef.key] || "";
+      const account = accounts.find((a) => a.id === assignedId) ??
+        accounts.find((a) => a.name === assignedId);
+      const member = dramaMember(roleDef.short);
+      const stored = entry
+        ? activations[pendingWorkKey(entry.room, roleDef.short)]
+        : undefined;
+      // Presence/reply evidence only counts when the stored
+      // activation belongs to the currently assigned account:
+      // after a reassignment the old member still being online
+      // must not make the new account look Aktif.
+      const belongs = !!entry && !!account &&
+        activationBelongsToAccount(stored?.accountId, account.id);
+      const activation = aiActivationStatus({
+        assigned: !!account,
+        memberExists: !!member,
+        presence: belongs && member ? memberPresence(member) : null,
+        persistedActivated: belongs,
+        hasReplied: belongs && entry
+          ? dramaHasReplied(entry, roleDef.short) : false,
+      });
+      const status = activation === "not-assigned"
+        ? ds("belum ditugaskan ke akun (tab Drama)",
+            "not assigned to an account (Drama tab)")
+        : activation === "not-activated"
+          ? ds(`akun ${account!.name} · belum aktif`,
+              `account ${account!.name} · not active yet`)
+          : activation === "member-no-setup"
+            ? ds(`akun ${account!.name} · anggota ada, setup belum terkirim`,
+                `account ${account!.name} · member exists, setup not sent yet`)
+            : activation === "active-ready"
+              ? ds(`akun ${account!.name} · ✅ Aktif · ● siap balas`,
+                  `account ${account!.name} · ✅ Active · ● ready to reply`)
+              : activation === "active-polling"
+                ? ds(`akun ${account!.name} · ✅ Aktif · ◔ cek berkala (balas ≤1 menit)`,
+                    `account ${account!.name} · ✅ Active · ◔ periodic check (replies ≤1 min)`)
+                : ds(`akun ${account!.name} · ✅ Aktif · ○ sedang offline (standby kedaluwarsa, mention untuk membangunkan)`,
+                    `account ${account!.name} · ✅ Active · ○ currently offline (standby expired, mention to wake)`);
+      const activeNow = activation.startsWith("active-");
+      const busyRole = dramaBusyRoles.has(roleDef.short);
+      const buttonLabel = busyRole
+        ? ds("Menyiapkan…", "Preparing…")
+        : activeNow
+          ? ds(`Kirim ulang setup @${roleDef.short}`,
+              `Resend @${roleDef.short} setup`)
+          : activation === "member-no-setup"
+            ? ds(`⚡ Aktifkan @${roleDef.short} (kirim setup)`,
+                `⚡ Activate @${roleDef.short} (send setup)`)
+            : ds(`⚡ Aktifkan @${roleDef.short}`,
+                `⚡ Activate @${roleDef.short}`);
+      return `<div style="border:1px solid var(--hairline);` +
+        `border-radius:10px;padding:10px;margin:6px 0">` +
+        `<strong>@${esc(roleDef.short)} — ` +
+        `${esc(ds(roleDef.label.id, roleDef.label.en))}</strong>` +
+        `<p class="note" style="margin:4px 0 8px">${esc(status)}</p>` +
+        `<button class="btn ${activeNow ? "btn-secondary" : "btn-primary"}" ` +
+        `type="button" data-drama-activate="${esc(roleDef.key)}" ` +
+        `${blocked || busyRole ? "disabled" : ""}>` +
+        `${esc(buttonLabel)}</button></div>`;
+    }).join("");
+    dramaAiBox.innerHTML =
+      `<h4 class="room-subhead">${esc(ds(
+        "🤖 AI balas di grup", "🤖 AI replies in the group"))}</h4>` +
+      `<p class="note">${esc(ds(
+        "Aktifkan tiap peran sekali: anggota @Peran dibuat, teks setup tersalin — tempel di chat akun Muse-nya lalu kirim sekali. Sesudah itu akun itu balas sendiri di grup tiap kamu mention @Peran atau @all (standby hitungan detik + cek cadangan tiap 1 menit).",
+        "Activate each role once: an @Role member is created and the setup text is copied — paste it into its Muse account's chat and send once. After that the account replies in the group whenever you mention @Role or @all (standby in seconds + 1-minute backup check)."))}</p>` +
+      rows;
+  }
+
+  /** Activate one role, reusing the tick-account setup flow:
+   *  member creation + invite link + bridge seating, then copy
+   *  the one-paste setup text. Desktop never injects into an
+   *  account chat (retired DOM bridge), so delivery is copy +
+   *  toast instructions, exactly like the setup-copy button. */
+  async function activateDramaRole(roleDef: DramaRole) {
+    const entry = active();
+    if (!entry || dramaBusyRoles.has(roleDef.short)) return;
+    const assignedId =
+      timdramaState().roleAssignments[roleDef.key] || "";
+    const account = getAccounts().find((a) => a.id === assignedId) ??
+      getAccounts().find((a) => a.name === assignedId);
+    if (!account) {
+      announce(ds(
+        `✗ Peran ${ds(roleDef.label.id, roleDef.label.en)} belum ditugaskan ke akun Muse. Tugaskan dulu di tab Drama, lalu aktifkan di sini.`,
+        `✗ Role ${ds(roleDef.label.id, roleDef.label.en)} is not assigned to a Muse account yet. Assign it in the Drama tab first, then activate here.`));
+      return;
+    }
+    dramaBusyRoles.add(roleDef.short);
+    dramaAiSig = "";
+    renderDramaAi();
+    try {
+      const member = dramaMember(roleDef.short);
+      let link = entry.links[roleDef.short] || "";
+      if (member && link && tokenFromLink(link)) {
+        // Read-only validation, like ensureBridgeMember: a
+        // heartbeat would wipe the poller's "polling" note.
+        try {
+          await rpc(store, "roomchat_presence", {
+            p_room: entry.room, p_name: roleDef.short,
+            p_token: tokenFromLink(link),
+          });
+        } catch { link = ""; }
+      }
+      if (member && !link) {
+        announce(ds(
+          `✗ Anggota @${roleDef.short} sudah ada tapi tokennya tidak tersimpan/tidak valid lagi di perangkat ini. Pakai Ganti token di daftar anggota (Advanced), lalu aktifkan lagi.`,
+          `✗ Member @${roleDef.short} exists but its token is not saved/no longer valid on this device. Use Replace token in the member list (Advanced), then activate again.`));
+        return;
+      }
+      if (!member) {
+        const data = await rpc(store, "roomchat_add_member", {
+          ...auth(entry), p_member_name: roleDef.short,
+          p_role: "agent",
+        }) as { token?: string };
+        if (!data?.token) throw new Error("no token returned");
+        link = inviteLink(entry, roleDef.short, data.token);
+        entry.links[roleDef.short] = link;
+        persist();
+        membersSig = "";
+      }
+      // Seat it like a ticked account: the tick list shows the
+      // account checked, and unticking removes this @Role member.
+      rememberBridgeName(entry, account.id, roleDef.short);
+      const cfg = bridgeCfg(entry);
+      saveBridge(entry, { ...cfg, on: true,
+        accountIds: [...new Set([...cfg.accountIds, account.id])] });
+      bridgeSig = "";
+      const ok = await copyText(dramaRoleSetupText(
+        roleDef, link, getUiLanguage()));
+      if (!ok) {
+        showInvite(roleDef.short, link);
+        announce(ds(
+          `✗ Teks setup @${roleDef.short} gagal tersalin. Link undangannya ditampilkan di Advanced — salin manual, tempel di chat ${account.name}, kirim sekali.`,
+          `✗ The @${roleDef.short} setup text could not be copied. Its invite link is shown under Advanced — copy it manually, paste it into ${account.name}'s chat, and send once.`));
+        return;
+      }
+      const activations = parseAiActivations(
+        localStorage.getItem(LS_DRAMA_AI));
+      activations[pendingWorkKey(entry.room, roleDef.short)] = {
+        accountId: account.id, at: Date.now(),
+      };
+      localStorage.setItem(LS_DRAMA_AI, JSON.stringify(activations));
+      announce(ds(
+        `✓ Teks setup @${roleDef.short} tersalin. Buka chat akun ${account.name}, tempel, lalu kirim sekali — sesudah itu dia balas sendiri di grup.`,
+        `✓ @${roleDef.short} setup text copied. Open ${account.name}'s chat, paste it, and send once — after that it replies in the group by itself.`));
+      void poll(true);
+    } catch (e) {
+      noteActionError(e);
+    } finally {
+      dramaBusyRoles.delete(roleDef.short);
+      dramaAiSig = ""; dramaSig = "";
+      renderAll();
+    }
+  }
+  dramaAiBox.addEventListener("click", (ev) => {
+    const btn = (ev.target as HTMLElement)
+      .closest<HTMLButtonElement>("[data-drama-activate]");
+    if (!btn || btn.disabled) return;
+    const roleDef = DRAMA_ROLES.find(
+      (r) => r.key === btn.dataset.dramaActivate);
+    if (roleDef) void activateDramaRole(roleDef);
+  });
 
   // ---- broadcast + prompt library (unchanged) -------------------------
   function updateBroadcastCount() {

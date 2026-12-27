@@ -3,6 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { PROVIDERS, providerById } from "./providers";
 import { applyStaticI18n, setUiLanguage, t, uiLanguage, type UiLanguage } from "./i18n";
 import { copyTextToClipboard, initRoomchat } from "./roomchat";
+import { renderDramaPage, toAndroidPrefs, fromAndroidPrefs, saveDramaState, loadDramaState, type DramaPageHandle } from "./drama";
+import "./drama.css";
 import { shouldShowWhatsNew, WHATS_NEW_VERSION } from "./whatsnew";
 
 interface Account {
@@ -211,7 +213,7 @@ let toastTimer: number | undefined;
 // command when it exists; localStorage is the fallback store. No
 // token/quota numbers are ever shown — session + agent status only.
 
-type PanelId = "accounts" | "projects" | "route" | "privacy" | "settings" | "room";
+type PanelId = "accounts" | "projects" | "route" | "privacy" | "settings" | "room" | "drama";
 type AccountFilter = "all" | "on" | "sleeping" | "pinned";
 type AccountSort = "name" | "recent" | "pinned";
 type AgentStatusKind = "working" | "done" | "stuck" | "waiting-approval";
@@ -283,7 +285,7 @@ let activePanel: PanelId = "accounts";
 /** Only Room is a full page. Projects is a sidebar like
  *  Accounts (wider, 340px) so the Muse stays visible. */
 function isFullPagePanel(panel: PanelId): boolean {
-  return panel === "room";
+  return panel === "room" || panel === "drama";
 }
 /** Route country code shown on every account row (e.g. "SG"),
  *  derived from the effective isolation timezone/language. */
@@ -702,6 +704,141 @@ function fail(error: unknown) {
  * for route/VPN buttons: those must stay clickable to escape a
  * connecting route.
  */
+
+// ------------------------------------------------- Tim Drama PC page
+let dramaHandle: DramaPageHandle | null = null;
+
+function roomchatForBackup(): Record<string, unknown> {
+  let store: Record<string, unknown> = {};
+  try { store = JSON.parse(localStorage.getItem("muse-deck.roomchat") || "{}"); } catch { store = {}; }
+  const rooms = Array.isArray(store.rooms) ? store.rooms : [];
+  // Desktop RoomEntry -> Android SavedRoom shape.
+  const saved = rooms.map((r) => {
+    const e = (r ?? {}) as Record<string, unknown>;
+    const memberTokens: Record<string, string> = {};
+    const links = (e.links ?? {}) as Record<string, unknown>;
+    for (const [name, link] of Object.entries(links)) {
+      try {
+        const token = new URL(String(link)).searchParams.get("token");
+        if (token) memberTokens[name] = token;
+      } catch { /* not a link; skip */ }
+    }
+    return {
+      slug: String(e.room ?? ""), title: String(e.title ?? ""),
+      myName: String(e.name ?? ""), myToken: String(e.token ?? ""),
+      myRole: String(e.role ?? ""), mode: String(e.mode ?? "parallel"),
+      closed: e.closed === true, url: "", anon: "", draft: "",
+      lastOpenedMs: 0, memberTokens,
+    };
+  }).filter((r) => r.slug);
+  let aiActivated = "{}";
+  try { aiActivated = localStorage.getItem("muse-deck.roomchat.drama.aiActivated") || "{}"; } catch { /* keep */ }
+  return {
+    url: String(store.url ?? ""), anon: String(store.anon ?? ""),
+    draft: "", aiActivated, roomsJson: JSON.stringify(saved),
+  };
+}
+
+function seedRoomchatFromBackup(roomchat: Record<string, unknown>) {
+  const url = String(roomchat.url ?? "");
+  const anon = String(roomchat.anon ?? "");
+  let saved: Array<Record<string, unknown>> = [];
+  try {
+    const parsed = JSON.parse(String(roomchat.roomsJson ?? "[]"));
+    if (Array.isArray(parsed)) saved = parsed;
+  } catch { saved = []; }
+  // Android SavedRoom -> desktop RoomEntry; memberTokens become
+  // invite links so the existing agent-setup flow can reuse them.
+  const rooms = saved.map((r) => {
+    const slug = String(r.slug ?? "");
+    const links: Record<string, string> = {};
+    const tokens = (r.memberTokens ?? {}) as Record<string, unknown>;
+    for (const [name, token] of Object.entries(tokens)) {
+      if (typeof token === "string" && token) {
+        links[name] = `musedeck://room?room=${encodeURIComponent(slug)}&name=${encodeURIComponent(name)}&token=${encodeURIComponent(token)}&url=${encodeURIComponent(url)}&anon=${encodeURIComponent(anon)}&mode=both`;
+      }
+    }
+    return {
+      room: slug, token: String(r.myToken ?? ""), name: String(r.myName ?? ""),
+      title: String(r.title ?? ""), mode: String(r.mode ?? "parallel"),
+      role: String(r.myRole ?? ""), closed: r.closed === true, links,
+    };
+  }).filter((r) => r.room);
+  const active = rooms.length
+    ? `${rooms[0].room}\n${rooms[0].name}` : "";
+  localStorage.setItem("muse-deck.roomchat", JSON.stringify({
+    url, anon, rooms, active,
+    lastName: rooms[0]?.name ?? "",
+  }));
+  if (typeof roomchat.aiActivated === "string" && roomchat.aiActivated) {
+    localStorage.setItem(
+      "muse-deck.roomchat.drama.aiActivated", roomchat.aiActivated);
+  }
+}
+
+function dramaBackupDialog(importing: boolean) {
+  showModal({
+    title: importing ? "💾 Impor Backup Tim Drama (dari HP)" : "💾 Ekspor Backup Tim Drama (ke HP)",
+    bodyHtml: importing
+      ? "<p>Pilih file <b>timdrama-backup-*.json</b> dari HP dan masukkan kata sandinya. Akun, peran, room grup, Supabase, series bible, papan episode, VPN, dan cookie sesi dipulihkan; konfigurasi PC ini diganti. Auto-approve dimatikan.</p>"
+      : "<p>File terenkripsi kata sandi berisi akun + peran, room grup + token, Supabase, series bible, papan episode, VPN, dan cookie sesi tersimpan. Bisa dipulihkan di HP lewat menu Backup Pindah HP. File setara kunci akun.</p>",
+    input: { value: "", placeholder: "Kata sandi backup (min. 8 karakter)", password: true },
+    okLabel: importing ? "Pilih File & Pulihkan" : "Pilih Lokasi & Simpan",
+    onOk: async (password) => {
+      if (password.length < 8) throw "Kata sandi backup minimal 8 karakter.";
+      if (importing) {
+        const res = await invoke<Record<string, unknown>>(
+          "import_timdrama_backup", { password });
+        if (res.drama && typeof res.drama === "object") {
+          saveDramaState(fromAndroidPrefs(
+            res.drama as Record<string, unknown>));
+        }
+        if (res.roomchat && typeof res.roomchat === "object") {
+          seedRoomchatFromBackup(res.roomchat as Record<string, unknown>);
+        }
+        const applied = Array.isArray(res.cookiesApplied) ? res.cookiesApplied : [];
+        const stored = Array.isArray(res.cookiesStored) ? res.cookiesStored : [];
+        const failed = Array.isArray(res.cookiesFailed) ? res.cookiesFailed : [];
+        toast(`✅ Backup dipulihkan: ${res.accounts ?? 0} akun, ${res.rooms ?? 0} room. Cookie sesi: ${applied.length} langsung aktif, ${stored.length} tersimpan (aktif saat akun dibuka)${failed.length ? `, ${failed.length} gagal (${failed.join(", ")})` : ""}.`);
+        dramaHandle?.refresh();
+      } else {
+        const res = await invoke<Record<string, unknown>>(
+          "export_timdrama_backup", {
+            password,
+            drama: toAndroidPrefs(loadDramaState()),
+            roomchat: roomchatForBackup(),
+          });
+        toast(`✅ Backup Tim Drama tersimpan: ${res.accounts ?? 0} akun, ${res.rooms ?? 0} room, cookie sesi ${res.cookies ?? 0} akun.`);
+      }
+    },
+  });
+}
+
+function renderDrama() {
+  const root = $("drama-root");
+  dramaHandle = renderDramaPage(root, {
+    accounts: (snapshot?.accounts ?? []).map((a) => ({
+      id: a.id, name: a.name, email: a.email ?? undefined,
+    })),
+    activeAccountId: snapshot?.activeAccountId ?? null,
+    vpnStatus: snapshot
+      ? (snapshot.phase === "connected" ? "VPN terhubung"
+        : snapshot.phase === "connecting" ? "VPN menghubungkan…"
+        : "VPN mati / langsung")
+      : "",
+    lang: uiLanguage() === "en" ? "en" : "id",
+    onOpenGroup: () => showPanel("room"),
+    onOpenAccounts: () => showPanel("accounts"),
+    onOpenChat: (accountId: string) => {
+      showPanel("accounts");
+      void invoke("switch_account", { accountId }).catch(fail);
+    },
+    toast,
+    onExportBackup: () => dramaBackupDialog(false),
+    onImportBackup: () => dramaBackupDialog(true),
+  });
+}
+
 function busyClick(id: string, handler: () => Promise<void>) {
   const button = $<HTMLButtonElement>(id);
   button.addEventListener("click", async () => {
@@ -812,7 +949,7 @@ function syncDrawer() {
   const narrow = isNarrowWindow();
   app.classList.toggle("sidebar-collapsed", !narrow && !sidebarOpenPref);
   app.classList.toggle("drawer-open", narrow && drawerOpen && !isFullPagePanel(activePanel));
-  app.classList.toggle("room-open", activePanel === "room");
+  app.classList.toggle("room-open", activePanel === "room" || activePanel === "drama");
   app.classList.toggle("projects-open", activePanel === "projects");
   $("drawer-scrim").classList.toggle("hidden", !(narrow && drawerOpen && !isFullPagePanel(activePanel)));
   const toggle = $<HTMLButtonElement>("drawer-toggle");
@@ -870,7 +1007,7 @@ function toggleSidebar() {
 function setPanel(panel: PanelId) {
   activePanel = panel;
   if (isFullPagePanel(panel)) drawerOpen = false;
-  for (const id of ["accounts", "projects", "route", "privacy", "settings", "room"] as PanelId[]) {
+  for (const id of ["accounts", "projects", "route", "privacy", "settings", "room", "drama"] as PanelId[]) {
     $(`panel-${id}`).classList.toggle("hidden", id !== panel);
   }
   syncDrawer();
@@ -883,6 +1020,7 @@ function setPanel(panel: PanelId) {
   // panel (and its height) becomes visible again.
   if (panel === "accounts") renderAccountWindow();
   if (panel === "projects" && snapshot) renderProjectsPage(snapshot);
+  if (panel === "drama") renderDrama();
 }
 
 /** Make the column visible without toggling it shut: rail icons,
@@ -4997,6 +5135,8 @@ function wireEvents() {
     );
   });
 
+  $("timdrama-backup-export").addEventListener("click", () => dramaBackupDialog(false));
+  $("timdrama-backup-import").addEventListener("click", () => dramaBackupDialog(true));
   $("lock-set").addEventListener("click", () => {
     const enabled = snapshot?.lockEnabled ?? false;
     const askNew = (currentPassword: string | null) => {

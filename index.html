@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Muse Deck</title>
+<title>Tim Drama Muse</title>
 <link rel="stylesheet" href="/src/styles.css">
 </head>
 <body>
@@ -18,6 +18,10 @@
 
   <nav id="rail" data-i18n-aria="railLabel" aria-label="Panels">
     <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
+    <button id="rail-drama" class="rail-btn" type="button" data-panel="drama"
+      aria-label="Drama" title="🎬 Drama">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M3.5 9h17M7 5v14M17 5v14M7 9l3.5-4M14 9l3.5-4"/></svg>
+    </button>
     <button id="rail-accounts" class="rail-btn active" type="button" data-panel="accounts"
       data-i18n-aria="accounts" data-i18n-title="accounts" aria-label="Accounts" title="Accounts">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19.5c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5"/><path d="M16 5.4a3.2 3.2 0 0 1 0 5.9M17.8 15.3c1.6.7 2.5 2.1 2.8 4.2"/></svg>
@@ -48,7 +52,7 @@
 
   <header id="topbar">
     <button id="drawer-toggle" class="icon-btn" type="button" aria-expanded="true" aria-controls="sidebar" data-i18n-aria="menuLabel" data-i18n-title="menuLabel" aria-label="Menu" title="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
-    <span class="app-name">Muse Deck</span>
+    <span class="app-name">Tim Drama Muse</span>
     <button id="ip-chip" class="ip-chip" data-i18n-title="ipChipTitle" title="Click to re-check the public IP">…</button>
     <div class="nav-btns">
       <button id="nav-back" class="icon-btn" data-i18n-aria="back" data-i18n-title="back" aria-label="Back" title="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
@@ -308,6 +312,8 @@
         <div class="row-gap">
           <button id="backup-export" class="btn btn-secondary" data-i18n="exportBackup">Export backup…</button>
           <button id="backup-import" class="btn btn-secondary" data-i18n="importBackup">Import backup…</button>
+          <button id="timdrama-backup-export" class="btn btn-secondary" type="button">💾 Ekspor Backup Tim Drama (ke HP)…</button>
+          <button id="timdrama-backup-import" class="btn btn-secondary" type="button">💾 Impor Backup Tim Drama (dari HP)…</button>
         </div>
         <p class="note" data-i18n-html="backupNote">Backups are encrypted with your password (accounts, VPN profiles, settings). Muse sign-in sessions are <strong>not</strong> included — after importing elsewhere you sign in again.</p>
         <div class="row-gap">
@@ -352,6 +358,10 @@
     <!-- Room & broadcast: a full page of its own (not the 200px
          column). Saved rooms, members, tasks and setup sit beside
          one chat box; narrow windows stack them in reading order. -->
+    <section id="panel-drama" class="room-page drama-host hidden" aria-label="Tim Drama Muse">
+      <div id="drama-root"></div>
+    </section>
+
     <section id="panel-room" class="room-page hidden" data-i18n-aria="roomPanel" aria-label="Room &amp; broadcast">
       <header class="room-head">
         <button id="room-back" class="btn btn-secondary" type="button" data-i18n="roomBack">← Accounts</button>

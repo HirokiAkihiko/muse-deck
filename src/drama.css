@@ -1,0 +1,274 @@
+/* Tim Drama PC page — purple/cyan theme from Android DramaPage.kt
+   (BG #0b1026, CARD #171d3d, FILL #232a52, PURPLE/STROKE #7d2ae8,
+   CYAN #38e1ff, INK #f5f7ff, MUTED #aab3d6). Every selector is
+   scoped under .drama-* so nothing leaks into the shell. */
+
+.drama-page {
+  box-sizing: border-box;
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 16px 16px 28px;
+  background: #0b1026;
+  color: #f5f7ff;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.drama-card {
+  box-sizing: border-box;
+  background: #171d3d;
+  border: 1px solid #7d2ae8;
+  border-radius: 18px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+
+.drama-header {
+  background: linear-gradient(135deg, #171d3d 0%, #2a1454 100%);
+}
+
+.drama-title {
+  font-size: 22px;
+  font-weight: 700;
+  color: #ffffff;
+  margin: 0 0 4px;
+}
+
+.drama-card-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: #38e1ff;
+  margin: 0 0 8px;
+}
+
+.drama-text {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+.drama-muted {
+  color: #aab3d6;
+  font-size: 13px;
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+.drama-preline {
+  white-space: pre-line;
+}
+
+.drama-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.drama-btn {
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  border: 1px solid #7d2ae8;
+  background: #232a52;
+  color: #38e1ff;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.drama-btn:hover {
+  border-color: #38e1ff;
+}
+
+.drama-btn-primary {
+  background: #7d2ae8;
+  color: #ffffff;
+}
+
+.drama-btn:focus-visible,
+.drama-input:focus-visible {
+  outline: 2px solid #38e1ff;
+  outline-offset: 2px;
+}
+
+.drama-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  border: 1px solid #7d2ae8;
+  background: #232a52;
+  color: #f5f7ff;
+  font: inherit;
+  font-size: 15px;
+}
+
+.drama-input::placeholder {
+  color: #aab3d6;
+}
+
+.drama-picker {
+  cursor: pointer;
+}
+
+.drama-picker:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.drama-textarea {
+  min-height: 110px;
+  resize: vertical;
+}
+
+.drama-bible {
+  min-height: 180px;
+}
+
+/* Episode progress */
+
+.drama-progress-line {
+  color: #38e1ff;
+  font-size: 15px;
+  font-weight: 700;
+  margin: 0 0 6px;
+}
+
+.drama-segbar {
+  display: flex;
+  gap: 3px;
+  height: 10px;
+  margin: 6px 0 10px;
+}
+
+.drama-seg {
+  flex: 1 1 0;
+  border-radius: 5px;
+  border: 1px solid #7d2ae8;
+  background: #232a52;
+}
+
+.drama-seg-1 {
+  background: #7d2ae8;
+}
+
+.drama-seg-2 {
+  background: #38e1ff;
+}
+
+.drama-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0 2px;
+}
+
+.drama-chip {
+  flex: 1 1 150px;
+  text-align: left;
+}
+
+.drama-chip-1 {
+  border-color: #38e1ff;
+  color: #f5f7ff;
+}
+
+.drama-chip-2 {
+  color: #ffffff;
+}
+
+/* Roles */
+
+.drama-roles {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.drama-role {
+  box-sizing: border-box;
+  background: #232a52;
+  border: 1px solid #7d2ae8;
+  border-radius: 14px;
+  padding: 10px 12px 12px;
+  min-width: 0;
+}
+
+.drama-role-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+  margin: 0 0 4px;
+}
+
+.drama-role-status {
+  color: #38e1ff;
+  font-size: 13px;
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+/* Broadcast history + talk status */
+
+.drama-history {
+  margin: 0;
+  padding-left: 18px;
+  color: #aab3d6;
+  font-size: 12px;
+}
+
+.drama-history-item {
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+
+.drama-talk-status {
+  color: #38e1ff;
+  font-size: 13px;
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+/* Clipboard fallback textarea: present but invisible. */
+.drama-copy-fallback {
+  position: fixed;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Wide window: two role columns, roomier page padding. */
+@media (min-width: 760px) {
+  .drama-page {
+    padding: 20px 20px 32px;
+  }
+
+  .drama-roles {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .drama-chip {
+    flex-basis: 180px;
+  }
+}
+
+/* Narrow window: full-bleed cards, chips stack two-up. */
+@media (max-width: 480px) {
+  .drama-page {
+    padding: 10px 10px 20px;
+  }
+
+  .drama-card {
+    padding: 12px;
+    border-radius: 14px;
+  }
+
+  .drama-chip {
+    flex-basis: 130px;
+  }
+}

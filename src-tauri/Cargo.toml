@@ -1,6 +1,6 @@
 [package]
 name = "muse-deck"
-version = "0.4.1"
+version = "0.5.9"
 description = "Many Muse accounts in one lightweight window, with a one-click built-in VPN."
 authors = ["Muse Deck contributors"]
 edition = "2021"
@@ -27,6 +27,9 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 sha2 = "0.10"
+# Tim Drama (Android) backup KDF: PBKDF2-HMAC-SHA256, pairing with
+# the sha2 0.10 above (pbkdf2 0.13 would need sha2 0.11).
+pbkdf2 = "0.12"
 aes-gcm = "0.10"
 rand = "0.9"
 # The platform store features are load-bearing: without one, keyring

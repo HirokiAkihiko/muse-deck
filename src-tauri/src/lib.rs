@@ -6024,6 +6024,420 @@ async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
     Ok(snapshot(&app))
 }
 
+// ------------------------------------------------- Tim Drama (Android)
+// backup import/export. The envelope + payload mapping live in
+// backup.rs; these commands are dialog + vault + webview wiring.
+// Drama/roomchat come back to the frontend (it seeds localStorage)
+// and are never persisted into plaintext state.json; VPN confs and
+// cookies go straight to the encrypted vault, never the frontend.
+
+/// Import a Tim Drama Muse backup (Android format). Replaces
+/// accounts, folders/projects, WireGuard profiles and stored
+/// cookies with the backup's, like Android restore and the desktop
+/// backup import. Desktop-only data the Android format cannot
+/// carry (alt-route profiles, manual proxy password, other
+/// settings) is preserved. Returns a summary the frontend uses to
+/// seed drama/roomchat localStorage:
+/// {accounts, profiles, rooms, skippedAccounts, skippedProfiles,
+///  cookiesApplied:[names], cookiesStored:[names],
+///  cookiesFailed:[names], cookieAccounts:[{id,name,status}],
+///  drama:{...}, roomchat:{url,anon,draft,aiActivated,roomsJson}}
+/// status is "applied" (injected into the live webview now) or
+/// "stored" (in the vault; apply_stored_cookie after opening the
+/// account injects it).
+#[tauri::command]
+async fn import_timdrama_backup(
+    app: AppHandle,
+    password: String,
+) -> Result<serde_json::Value, String> {
+    if *app.state::<AppState>().locked.lock().unwrap() {
+        return Err("Muse Deck is locked.".to_string());
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+    let mut builder = app
+        .dialog()
+        .file()
+        .set_title("Choose a Tim Drama Muse backup")
+        .add_filter("Tim Drama backup", &["json"]);
+    if let Some(window) = app.get_window("main") {
+        builder = builder.set_parent(&window);
+    }
+    builder.pick_file(move |file| {
+        let path = file
+            .and_then(|f| f.into_path().ok())
+            .map(|p| p.to_string_lossy().to_string());
+        let _ = tx.send(path);
+    });
+    let path = tauri::async_runtime::spawn_blocking(move || rx.recv().unwrap_or(None))
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(path) = path else {
+        return Err("Import cancelled.".to_string());
+    };
+    // Same 20 MB cap Android applies on import.
+    let text = read_text_capped(&path, 20 * 1024 * 1024)
+        .map_err(|e| format!("Could not read that file: {e}"))?
+        .ok_or_else(|| "That file is too large to be a Tim Drama backup.".to_string())?;
+    let payload = backup::decrypt_timdrama_backup(&text, &password)?;
+    let (existing_accounts, existing_vault_ids) = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().unwrap();
+        let accounts = store
+            .state
+            .accounts
+            .iter()
+            .map(|a| (a.id.clone(), a.profile_id.clone()))
+            .collect::<Vec<_>>();
+        let mut vault_ids: std::collections::HashSet<String> = store
+            .state
+            .alt_profiles
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        vault_ids.insert(MANUAL_PASSWORD_KEY.to_string());
+        (accounts, vault_ids)
+    };
+    // Everything is parsed/validated before live data is touched.
+    let import = backup::parse_timdrama_payload(&payload, &existing_accounts, &existing_vault_ids)?;
+    if import.accounts.is_empty() {
+        return Err("That backup contains no usable accounts. Nothing was changed.".to_string());
+    }
+    let old_accounts = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().unwrap();
+        store.state.accounts.clone()
+    };
+    let route = {
+        let state = app.state::<AppState>();
+        let mut store = state.store.lock().unwrap();
+        // Preserve desktop-only vault entries (alt routes, manual
+        // proxy password); old WireGuard confs and cookies are
+        // replaced by the backup's.
+        let (entries, _skipped) = store.export_vault_entries();
+        let mut new_entries: std::collections::BTreeMap<String, String> = entries
+            .into_iter()
+            .filter(|(key, _)| existing_vault_ids.contains(key))
+            .collect();
+        for (profile_id, conf) in &import.profile_confs {
+            new_entries.insert(profile_id.clone(), conf.clone());
+        }
+        for (account_id, _name, cookies) in &import.cookies {
+            let text = serde_json::to_string(cookies).map_err(|e| e.to_string())?;
+            new_entries.insert(cookie::vault_key(account_id), text);
+        }
+        store.replace_vault_entries(&new_entries)?;
+        store.state.accounts = import.accounts.clone();
+        store.state.active_account_id = import.active_account_id.clone();
+        store.state.folders = import.folders;
+        store.state.projects = import.projects;
+        store.state.profiles = import.profiles;
+        store.state.selected_profile_id = import.selected_profile_id.clone();
+        if let Some(lang) = &import.ui_language {
+            store.state.ui_language = Some(lang.clone());
+        }
+        store.state.sanitize_organize();
+        let account_ids: std::collections::HashSet<&str> =
+            store.state.accounts.iter().map(|a| a.id.as_str()).collect();
+        store
+            .state
+            .media_permissions
+            .retain(|perm| account_ids.contains(perm.account_id.as_str()));
+        store
+            .state
+            .auto_approve_log
+            .retain(|entry| account_ids.contains(entry.account_id.as_str()));
+        // A VPN route with no imported profile cannot connect;
+        // fall back to Direct instead of fail-closed forever.
+        if matches!(store.state.route, RoutePref::Vpn) && store.state.profiles.is_empty() {
+            store.state.route = RoutePref::Direct;
+        }
+        store.save_state()?;
+        store.state.route.clone()
+    };
+    app.state::<AppState>().agent_radar.lock().unwrap().clear();
+    clear_auto_approve_state(&app);
+    for account in &old_accounts {
+        refresh_auto_approve(&app, &account.id);
+    }
+    let new_ids: Vec<String> = import.accounts.iter().map(|a| a.id.clone()).collect();
+    for account in &old_accounts {
+        if !new_ids.contains(&account.id) {
+            if let Some(webview) = app.get_webview(&account_label(&account.id)) {
+                let _ = webview.close();
+            }
+        }
+    }
+    close_auth_popups(&app);
+    // Inject cookies into webviews that already exist (same account
+    // was open before the import). New accounts have no webview
+    // yet and creating one here would load it before the route is
+    // re-verified; their cookies stay in the vault for
+    // apply_stored_cookie once the account is opened. Nothing is
+    // navigated: the route re-check below decides what loads.
+    let mut cookies_applied: Vec<String> = Vec::new();
+    let mut cookies_stored: Vec<String> = Vec::new();
+    let mut cookie_accounts: Vec<serde_json::Value> = Vec::new();
+    for (account_id, name, cookies) in &import.cookies {
+        let sleeping = import
+            .accounts
+            .iter()
+            .find(|a| &a.id == account_id)
+            .map(|a| a.sleeping)
+            .unwrap_or(true);
+        let applied = !sleeping
+            && app.get_webview(&account_label(account_id)).is_some()
+            && apply_cookies_to_webview(&app, account_id, cookies).is_ok();
+        if applied {
+            cookies_applied.push(name.clone());
+        } else {
+            cookies_stored.push(name.clone());
+        }
+        cookie_accounts.push(serde_json::json!({
+            "id": account_id,
+            "name": name,
+            "status": if applied { "applied" } else { "stored" },
+        }));
+    }
+    emit_state(&app);
+    toast(
+        &app,
+        &format!(
+            "Tim Drama backup imported: {} account(s), {} room(s).",
+            import.accounts.len(),
+            import.rooms
+        ),
+    );
+    // Selected profile may have changed: re-verify the route
+    // fail-closed before any page loads on it (same as backup
+    // import). Direct stays direct.
+    request_route(app.clone(), route);
+    Ok(serde_json::json!({
+        "accounts": import.accounts.len(),
+        "profiles": import.profile_confs.len(),
+        "rooms": import.rooms,
+        "skippedAccounts": import.skipped_accounts,
+        "skippedProfiles": import.skipped_profiles,
+        "cookiesApplied": cookies_applied,
+        "cookiesStored": cookies_stored,
+        "cookiesFailed": import.cookies_failed,
+        "cookieAccounts": cookie_accounts,
+        "drama": import.drama,
+        "roomchat": import.roomchat,
+    }))
+}
+
+/// Export a Tim Drama Muse backup (Android format) the phone can
+/// restore. The frontend passes the drama prefs + roomchat store
+/// it holds in localStorage; accounts, VPN confs and stored
+/// cookies are read here from state/vault plus the live muse.ai
+/// session cookies of awake accounts (merged over stored, like
+/// Android) and never pass through the frontend. Returns {saved,
+/// accounts, profiles, cookies, liveCookieAccounts, rooms,
+/// skippedProfiles, skippedCookies}.
+#[tauri::command]
+async fn export_timdrama_backup(
+    app: AppHandle,
+    password: String,
+    drama: serde_json::Value,
+    roomchat: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    if *app.state::<AppState>().locked.lock().unwrap() {
+        return Err("Muse Deck is locked.".to_string());
+    }
+    let (state_copy, confs, mut account_cookies, awake_ids, skipped_profiles, skipped_cookies) = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().unwrap();
+        let mut confs: Vec<(String, String)> = Vec::new();
+        let mut skipped_profiles = 0usize;
+        for meta in &store.state.profiles {
+            match store.vault_get(&meta.id) {
+                Ok(Some(conf)) => confs.push((meta.id.clone(), conf)),
+                // Undecryptable/missing conf: leave that profile
+                // out of vpnProfiles rather than exporting a
+                // broken entry Android would skip anyway.
+                _ => skipped_profiles += 1,
+            }
+        }
+        let mut account_cookies: Vec<(String, Vec<cookie::StoredCookie>)> = Vec::new();
+        let mut skipped_cookies = 0usize;
+        for account in &store.state.accounts {
+            match store.vault_get(&cookie::vault_key(&account.id)) {
+                Ok(Some(text)) => {
+                    let parsed = serde_json::from_str::<Vec<cookie::StoredCookie>>(&text)
+                        .map_err(|_| ())
+                        .and_then(|list| {
+                            cookie::validate_stored(&list)
+                                .map(|()| list)
+                                .map_err(|_| ())
+                        });
+                    match parsed {
+                        Ok(list) => account_cookies.push((account.id.clone(), list)),
+                        Err(()) => skipped_cookies += 1,
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => skipped_cookies += 1,
+            }
+        }
+        let awake_ids: Vec<String> = store
+            .state
+            .accounts
+            .iter()
+            .filter(|a| !a.sleeping)
+            .map(|a| a.id.clone())
+            .collect();
+        (
+            store.state.clone(),
+            confs,
+            account_cookies,
+            awake_ids,
+            skipped_profiles,
+            skipped_cookies,
+        )
+    };
+    // Live session cookies for awake accounts, merged over the
+    // stored ones (Android exports live + stored the same way).
+    // cookies_for_url is scoped to muse.ai and every candidate is
+    // re-validated muse.ai-only before it can enter the file; the
+    // values never reach the frontend. Reading cookies can block
+    // (WebView2 deadlock note in Tauri docs), so it runs on a
+    // blocking thread, never in this async command body. A failed
+    // read for one account just leaves its stored cookies.
+    let live_webviews: Vec<(String, tauri::Webview)> = awake_ids
+        .iter()
+        .filter_map(|id| app.get_webview(&account_label(id)).map(|w| (id.clone(), w)))
+        .collect();
+    let live_cookies = tauri::async_runtime::spawn_blocking(move || {
+        let mut out: Vec<(String, Vec<cookie::StoredCookie>)> = Vec::new();
+        for (account_id, webview) in live_webviews {
+            let Ok(url) = Url::parse("https://muse.ai/") else {
+                continue;
+            };
+            let Ok(live) = webview.cookies_for_url(url) else {
+                continue;
+            };
+            let mut list: Vec<cookie::StoredCookie> = Vec::new();
+            for raw in live {
+                let candidate = cookie::StoredCookie {
+                    name: raw.name().to_string(),
+                    value: raw.value().to_string(),
+                    domain: raw
+                        .domain()
+                        .unwrap_or("muse.ai")
+                        .trim()
+                        .trim_start_matches('.')
+                        .to_ascii_lowercase(),
+                    path: raw.path().unwrap_or("/").to_string(),
+                };
+                // Per-cookie guard: one foreign/malformed cookie
+                // must not drop the account's real session.
+                if cookie::validate_stored(std::slice::from_ref(&candidate)).is_ok()
+                    && !list.iter().any(|c: &cookie::StoredCookie| {
+                        c.name == candidate.name
+                            && c.domain == candidate.domain
+                            && c.path == candidate.path
+                    })
+                {
+                    list.push(candidate);
+                }
+                if list.len() >= 64 {
+                    break;
+                }
+            }
+            if !list.is_empty() {
+                out.push((account_id, list));
+            }
+        }
+        out
+    })
+    .await
+    .unwrap_or_default();
+    let live_cookie_accounts = live_cookies.len();
+    for (account_id, live) in live_cookies {
+        match account_cookies.iter_mut().find(|(id, _)| *id == account_id) {
+            Some((_, stored)) => {
+                for fresh in live {
+                    match stored.iter_mut().find(|c| {
+                        c.name == fresh.name && c.domain == fresh.domain && c.path == fresh.path
+                    }) {
+                        Some(existing) => *existing = fresh,
+                        None if stored.len() < 64 => stored.push(fresh),
+                        None => {}
+                    }
+                }
+            }
+            None => account_cookies.push((account_id, live)),
+        }
+    }
+    let exported_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let payload = backup::build_timdrama_payload(
+        &state_copy,
+        &confs,
+        &account_cookies,
+        &drama,
+        &roomchat,
+        exported_at_ms,
+        env!("CARGO_PKG_VERSION"),
+    )?;
+    let accounts = state_copy.accounts.len();
+    let profiles = confs.len();
+    let cookies = account_cookies.len();
+    let rooms = payload
+        .get("roomchat")
+        .and_then(|r| r.get("roomsJson"))
+        .and_then(|r| r.as_str())
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|v| v.as_array().map(|a| a.len()))
+        .unwrap_or(0);
+    // Encrypt before the dialog: a short password fails here, not
+    // after the user picked a location.
+    let text = backup::encrypt_timdrama_backup(&payload, &password)?;
+    let stamp_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+    let mut builder = app
+        .dialog()
+        .file()
+        .set_title("Save Tim Drama Muse backup")
+        .set_file_name(backup::timdrama_backup_filename(stamp_secs))
+        .add_filter("Tim Drama backup", &["json"]);
+    if let Some(window) = app.get_window("main") {
+        builder = builder.set_parent(&window);
+    }
+    builder.save_file(move |file| {
+        let path = file
+            .and_then(|f| f.into_path().ok())
+            .map(|p| p.to_string_lossy().to_string());
+        let _ = tx.send(path);
+    });
+    let path = tauri::async_runtime::spawn_blocking(move || rx.recv().unwrap_or(None))
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(path) = path else {
+        return Err("Export cancelled.".to_string());
+    };
+    std::fs::write(&path, text).map_err(|e| format!("Could not write the backup: {e}"))?;
+    toast(
+        &app,
+        "Tim Drama backup saved. Guard the file + password like account keys.",
+    );
+    Ok(serde_json::json!({
+        "saved": true,
+        "accounts": accounts,
+        "profiles": profiles,
+        "cookies": cookies,
+        "liveCookieAccounts": live_cookie_accounts,
+        "rooms": rooms,
+        "skippedProfiles": skipped_profiles,
+        "skippedCookies": skipped_cookies,
+    }))
+}
+
 #[tauri::command]
 async fn pick_conf_file(app: AppHandle) -> Result<Option<String>, String> {
     // Non-blocking picker with an explicit parent window so the dialog
@@ -6814,6 +7228,8 @@ pub fn run() {
             open_leak_test,
             export_backup,
             import_backup,
+            export_timdrama_backup,
+            import_timdrama_backup,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Muse Deck")

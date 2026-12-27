@@ -1,0 +1,37 @@
+name: Fork PC Tim Drama (Windows)
+on:
+  workflow_dispatch:
+  push:
+    tags: ['fork-pc-*']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: x86_64-pc-windows-msvc }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: npm ci
+      - run: node scripts/fetch-wireproxy.mjs x86_64-pc-windows-msvc
+      - run: node scripts/fetch-xray.mjs x86_64-pc-windows-msvc
+      - run: npm run typecheck
+      - run: npx tauri build --target x86_64-pc-windows-msvc --bundles nsis,msi
+      - name: Collect installers
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist-pc | Out-Null
+          Copy-Item src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe dist-pc/
+          Copy-Item src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi dist-pc/
+          Get-ChildItem dist-pc | ForEach-Object { "$($_.Name) $($_.Length)" }
+          Get-FileHash dist-pc/* -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Out-File -Encoding ascii dist-pc/SHA256SUMS-pc.txt
+          Get-Content dist-pc/SHA256SUMS-pc.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: TimDramaMuse-PC, path: dist-pc/*, if-no-files-found: error }
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with: { files: dist-pc/* }

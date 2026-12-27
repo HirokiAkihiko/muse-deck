@@ -350,6 +350,852 @@ pub fn decrypt_backup(text: &str, password: &str) -> Result<BackupPayload, Strin
     serde_json::from_slice(&plaintext).map_err(|_| "Backup contents are corrupt.".to_string())
 }
 
+// ------------------------------------------------- Tim Drama (Android)
+// backup compatibility
+//
+// The Android app ("Tim Drama Muse") exports one password-encrypted
+// file: {format:"timdrama-muse-backup", version:1,
+// kdf:"PBKDF2WithHmacSHA256", iterations:210000, salt, iv, data}
+// (base64), key = PBKDF2-HMAC-SHA256(password UTF-8, salt,
+// iterations, 32 bytes), AES-256-GCM with the tag appended to the
+// ciphertext (Backup.kt on Android). This section reads and writes
+// exactly that envelope so a backup can move phone <-> desktop.
+// The desktop Argon2 backup above is untouched.
+//
+// Payload shape (Android MainActivity.buildBackupPayload):
+// {app, exportedAtMs, versionName,
+//  musedeckPrefs:{...SharedPreferences scalars; "accounts" is a
+//    JSON-array *string* of Android Account objects},
+//  timdramaPrefs:{role_assignments, episode_title, episode_stages,
+//    series_bible, broadcast_*, talk_* (talk_token plain, only
+//    inside the encrypted file)},
+//  roomchat:{url, anon, draft, aiActivated (JSON string),
+//    roomsJson (JSON-array string, member tokens inside)},
+//  vpnProfiles:[{id, name, endpoint, conf}],
+//  selectedProfileId,
+//  accountCookies:{accountId: serialized-cookies string}}
+// accountCookies values are Android serializeCookies output: a
+// JSON-array string [{name,value,domain,path}] (CookieImport.kt);
+// cookie::parse_cookie_paste accepts that shape and the header
+// shape, so both directions stay readable on both platforms.
+//
+// Secrets rule: drama/roomchat are returned to the frontend (it
+// already holds them in localStorage and seeds them back), but
+// they are never persisted into state.json — roomsJson and
+// talk_token are credentials and state.json is plaintext. VPN
+// confs and cookies go straight to the encrypted vault and never
+// reach the frontend.
+
+pub const TIMDRAMA_FORMAT: &str = "timdrama-muse-backup";
+const TIMDRAMA_ITERATIONS: u32 = 210_000;
+/// Same acceptance window as Android BackupCrypto.decrypt.
+const TIMDRAMA_MIN_ITERATIONS: u32 = 50_000;
+const TIMDRAMA_MAX_ITERATIONS: u32 = 2_000_000;
+const TIMDRAMA_MAX_ACCOUNTS: usize = 100;
+const TIMDRAMA_MAX_PROFILES: usize = 200;
+const TIMDRAMA_MAX_CONF_BYTES: usize = 256 * 1024;
+const TIMDRAMA_MAX_DRAMA_BYTES: usize = 2 * 1024 * 1024;
+const TIMDRAMA_MAX_ROOMS_BYTES: usize = 4 * 1024 * 1024;
+const TIMDRAMA_MAX_ROOMS: usize = 200;
+
+fn timdrama_derive_key(password: &str, salt: &[u8], iterations: u32) -> [u8; 32] {
+    let mut key = [0u8; 32];
+    pbkdf2::pbkdf2_hmac::<sha2::Sha256>(password.as_bytes(), salt, iterations, &mut key);
+    key
+}
+
+/// Encrypt an Android-shaped payload into the Tim Drama envelope.
+pub fn encrypt_timdrama_backup(
+    payload: &serde_json::Value,
+    password: &str,
+) -> Result<String, String> {
+    if password.chars().count() < 8 {
+        return Err("Choose a backup password of at least 8 characters.".to_string());
+    }
+    use aes_gcm::aead::{Aead, KeyInit};
+    let plaintext = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
+    let mut salt = [0u8; 16];
+    rand::fill(&mut salt);
+    let mut iv = [0u8; 12];
+    rand::fill(&mut iv);
+    let key = timdrama_derive_key(password, &salt, TIMDRAMA_ITERATIONS);
+    let cipher = aes_gcm::Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
+    let data = cipher
+        .encrypt(aes_gcm::Nonce::from_slice(&iv), plaintext.as_ref())
+        .map_err(|_| "Backup encryption failed.".to_string())?;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let file = serde_json::json!({
+        "format": TIMDRAMA_FORMAT,
+        "version": 1,
+        "kdf": "PBKDF2WithHmacSHA256",
+        "iterations": TIMDRAMA_ITERATIONS,
+        "salt": b64.encode(salt),
+        "iv": b64.encode(iv),
+        "data": b64.encode(data),
+    });
+    serde_json::to_string_pretty(&file).map_err(|e| e.to_string())
+}
+
+/// Decrypt a Tim Drama backup file into its payload JSON. A foreign
+/// file (including a desktop Argon2 backup) is rejected by format,
+/// never by trying the password against it.
+pub fn decrypt_timdrama_backup(text: &str, password: &str) -> Result<serde_json::Value, String> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    let file: serde_json::Value = serde_json::from_str(text.trim())
+        .map_err(|_| "That file is not a Tim Drama Muse backup.".to_string())?;
+    if file.get("format").and_then(|v| v.as_str()) != Some(TIMDRAMA_FORMAT) {
+        return Err("That file is not a Tim Drama Muse backup.".to_string());
+    }
+    if file.get("version").and_then(|v| v.as_u64()) != Some(1) {
+        return Err("That Tim Drama backup version is not supported by this app.".to_string());
+    }
+    if file.get("kdf").and_then(|v| v.as_str()) != Some("PBKDF2WithHmacSHA256") {
+        return Err("That file is not a Tim Drama Muse backup.".to_string());
+    }
+    let iterations = file
+        .get("iterations")
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(0);
+    if !(TIMDRAMA_MIN_ITERATIONS..=TIMDRAMA_MAX_ITERATIONS).contains(&iterations) {
+        return Err("That backup has implausible parameters and was rejected.".to_string());
+    }
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let decode = |key: &str| -> Result<Vec<u8>, String> {
+        let raw = file
+            .get(key)
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "Backup file is corrupt.".to_string())?;
+        b64.decode(raw)
+            .map_err(|_| "Backup file is corrupt.".to_string())
+    };
+    let salt = decode("salt")?;
+    let iv = decode("iv")?;
+    let data = decode("data")?;
+    if salt.len() < 8 || salt.len() > 64 || iv.len() != 12 || data.is_empty() {
+        return Err("Backup file is corrupt.".to_string());
+    }
+    let key = timdrama_derive_key(password, &salt, iterations);
+    let cipher = aes_gcm::Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
+    let plaintext = cipher
+        .decrypt(aes_gcm::Nonce::from_slice(&iv), data.as_ref())
+        .map_err(|_| {
+            "Could not open this backup. The password is wrong or the file is damaged.".to_string()
+        })?;
+    serde_json::from_slice(&plaintext).map_err(|_| "Backup contents are corrupt.".to_string())
+}
+
+/// `timdrama-backup-YYYYMMDD-HHMM.json` (UTC; Android stamps local
+/// time — the name is only a label, the payload carries the real
+/// exportedAtMs).
+pub fn timdrama_backup_filename(unix_secs: u64) -> String {
+    // Civil-from-days (Howard Hinnant's algorithm), no date crate.
+    let days = (unix_secs / 86_400) as i64;
+    let secs = unix_secs % 86_400;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "timdrama-backup-{y:04}{m:02}{d:02}-{:02}{:02}.json",
+        secs / 3_600,
+        (secs % 3_600) / 60
+    )
+}
+
+/// Android normalizeEmail (AccountEmail.kt), mirrored: trim +
+/// lowercase, None when invalid. A bad e-mail is dropped, never
+/// guessed.
+fn normalize_email(raw: &str) -> Option<String> {
+    let email = raw.trim().to_ascii_lowercase();
+    if email.is_empty()
+        || email.len() > 254
+        || email.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let (local, domain) = email.split_once('@')?;
+    if domain.contains('@')
+        || local.is_empty()
+        || local.len() > 64
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+        || !local
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-'))
+        || domain.is_empty()
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || domain.contains("..")
+    {
+        return None;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    let labels_ok = labels.iter().all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    });
+    let tld = labels.last()?;
+    if !labels_ok || tld.len() < 2 || !tld.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(email)
+}
+
+/// Sanitize the timdrama prefs object (import and export share
+/// this): Android SharedPreferences scalars only. A nested object
+/// from the desktop frontend (role_assignments as an object, say)
+/// is JSON-stringified — that is how Android stores it anyway.
+/// `talk_token_enc` never crosses: it is a device-keystore blob,
+/// useless and misleading on another machine; the plain
+/// `talk_token` inside the encrypted file is the transfer form.
+pub fn sanitize_timdrama_drama(input: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let mut out = serde_json::Map::new();
+    if let Some(obj) = input.as_object() {
+        for (key, value) in obj.iter().take(64) {
+            if key.is_empty()
+                || key.len() > 64
+                || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                || key == "talk_token_enc"
+            {
+                continue;
+            }
+            let cleaned = match value {
+                serde_json::Value::String(s) if s.len() <= 512 * 1024 => {
+                    if key == "talk_token" && s.len() > 8_192 {
+                        continue;
+                    }
+                    serde_json::Value::String(s.clone())
+                }
+                serde_json::Value::Bool(_) | serde_json::Value::Number(_) => value.clone(),
+                // Android string-set prefs arrive as string arrays.
+                serde_json::Value::Array(items)
+                    if items.len() <= 100
+                        && items
+                            .iter()
+                            .all(|i| i.as_str().is_some_and(|s| s.len() <= 1_024)) =>
+                {
+                    value.clone()
+                }
+                serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
+                    let text = serde_json::to_string(value).map_err(|e| e.to_string())?;
+                    if text.len() > 512 * 1024 {
+                        continue;
+                    }
+                    serde_json::Value::String(text)
+                }
+                _ => continue,
+            };
+            out.insert(key.clone(), cleaned);
+        }
+    }
+    let value = serde_json::Value::Object(out);
+    if serde_json::to_string(&value)
+        .map(|s| s.len())
+        .unwrap_or(usize::MAX)
+        > TIMDRAMA_MAX_DRAMA_BYTES
+    {
+        return Err("The drama data in that backup is implausibly large.".to_string());
+    }
+    Ok(value)
+}
+
+/// The Supabase secret/service_role key must never enter this app
+/// (mirror of isSecretKey in src/roomchat.ts).
+fn is_secret_supabase_key(key: &str) -> bool {
+    let key = key.trim();
+    if key.starts_with("sb_secret_") {
+        return true;
+    }
+    let parts: Vec<&str> = key.split('.').collect();
+    if parts.len() == 3 {
+        use base64::Engine;
+        let mut segment = parts[1].replace('-', "+").replace('_', "/");
+        while segment.len() % 4 != 0 {
+            segment.push('=');
+        }
+        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(segment) {
+            if let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                return payload.get("role").and_then(|v| v.as_str()) == Some("service_role");
+            }
+        }
+    }
+    false
+}
+
+/// Sanitize the roomchat object into the exact Android shape
+/// {url, anon, draft, aiActivated, roomsJson}. The desktop
+/// frontend store shape {url, anon, rooms:[...]} is also accepted
+/// on export (rooms is serialized into roomsJson). Returns the
+/// normalized object and the room count. A roomsJson that does not
+/// parse is an error, never a silent drop: it holds member tokens.
+pub fn sanitize_timdrama_roomchat(
+    input: &serde_json::Value,
+) -> Result<(serde_json::Value, usize), String> {
+    let get_str = |key: &str| -> String {
+        input
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let url = get_str("url").trim().to_string();
+    if !url.is_empty() {
+        let ok = url.len() <= 2_048
+            && url::Url::parse(&url).is_ok_and(|u| {
+                u.scheme() == "https" && u.username().is_empty() && u.password().is_none()
+            });
+        if !ok {
+            return Err(
+                "That backup contains an invalid room server URL. Nothing was changed.".to_string(),
+            );
+        }
+    }
+    let anon = get_str("anon").trim().to_string();
+    if anon.len() > 8_192 || is_secret_supabase_key(&anon) {
+        return Err(
+            "That backup contains a Supabase secret key, which this app never accepts. Nothing was changed."
+                .to_string(),
+        );
+    }
+    let draft = get_str("draft");
+    if draft.len() > 64 * 1024 {
+        return Err("The room draft in that backup is implausibly large.".to_string());
+    }
+    let ai_activated = match input.get("aiActivated") {
+        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => {
+            if s.len() > 256 * 1024
+                || serde_json::from_str::<serde_json::Value>(s)
+                    .map(|v| !v.is_object())
+                    .unwrap_or(true)
+            {
+                "{}".to_string()
+            } else {
+                s.clone()
+            }
+        }
+        Some(v @ serde_json::Value::Object(_)) => {
+            serde_json::to_string(v).map_err(|e| e.to_string())?
+        }
+        _ => "{}".to_string(),
+    };
+    let rooms_json = match input.get("roomsJson") {
+        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => s.clone(),
+        _ => match input.get("rooms") {
+            Some(rooms @ serde_json::Value::Array(_)) => {
+                serde_json::to_string(rooms).map_err(|e| e.to_string())?
+            }
+            _ => "[]".to_string(),
+        },
+    };
+    if rooms_json.len() > TIMDRAMA_MAX_ROOMS_BYTES {
+        return Err("The room list in that backup is implausibly large.".to_string());
+    }
+    let rooms: serde_json::Value = serde_json::from_str(&rooms_json).map_err(|_| {
+        "That backup contains a damaged room list. Nothing was changed.".to_string()
+    })?;
+    let Some(rooms) = rooms.as_array() else {
+        return Err("That backup contains a damaged room list. Nothing was changed.".to_string());
+    };
+    if rooms.len() > TIMDRAMA_MAX_ROOMS {
+        return Err("That backup contains an implausible number of rooms.".to_string());
+    }
+    let room_count = rooms.len();
+    Ok((
+        serde_json::json!({
+            "url": url,
+            "anon": anon,
+            "draft": draft,
+            "aiActivated": ai_activated,
+            "roomsJson": rooms_json,
+        }),
+        room_count,
+    ))
+}
+
+/// Everything a Tim Drama import maps onto desktop state, parsed
+/// and validated before any live data is touched. Confs and
+/// cookies are in here only so the command layer can vault them;
+/// they must never be serialized toward the frontend.
+pub struct TimdramaImport {
+    pub accounts: Vec<crate::store::Account>,
+    pub active_account_id: Option<String>,
+    pub folders: Vec<crate::organize::AccountFolder>,
+    pub projects: Vec<crate::organize::Project>,
+    pub profiles: Vec<crate::store::VpnProfileMeta>,
+    /// profile id -> .conf text, for the vault.
+    pub profile_confs: Vec<(String, String)>,
+    pub selected_profile_id: Option<String>,
+    /// (account id, account name, cookies) for the vault.
+    pub cookies: Vec<(String, String, Vec<crate::cookie::StoredCookie>)>,
+    /// Account names (or unknown ids) whose cookies were refused.
+    pub cookies_failed: Vec<String>,
+    pub drama: serde_json::Value,
+    pub roomchat: serde_json::Value,
+    pub rooms: usize,
+    pub skipped_accounts: usize,
+    pub skipped_profiles: usize,
+    pub ui_language: Option<String>,
+}
+
+fn json_string_list(value: Option<&serde_json::Value>) -> Vec<String> {
+    value
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|i| i.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Parse + validate a decrypted Tim Drama payload.
+/// `existing_accounts` is (account id, profile_id) for accounts
+/// already on this desktop: an imported account with the same id
+/// keeps its browser profile (its session), and a payload
+/// profileId that belongs to a *different* existing account is
+/// never reused (that would share one session between accounts).
+/// `existing_vault_ids` are vault keys already taken by desktop
+/// alt-route profiles / the manual password: a colliding VPN
+/// profile id is reminted instead of overwriting their secret.
+pub fn parse_timdrama_payload(
+    payload: &serde_json::Value,
+    existing_accounts: &[(String, String)],
+    existing_vault_ids: &std::collections::HashSet<String>,
+) -> Result<TimdramaImport, String> {
+    use std::collections::{HashMap, HashSet};
+    let prefs = payload
+        .get("musedeckPrefs")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let prefs = prefs.as_object().cloned().unwrap_or_default();
+    let pref_str = |key: &str| -> Option<String> {
+        prefs.get(key).and_then(|v| v.as_str()).map(str::to_string)
+    };
+
+    // ---- accounts (musedeckPrefs.accounts: JSON-array string)
+    let accounts_raw = pref_str("accounts").unwrap_or_else(|| "[]".to_string());
+    let accounts_json: serde_json::Value = serde_json::from_str(&accounts_raw).map_err(|_| {
+        "That backup contains a damaged account list. Nothing was changed.".to_string()
+    })?;
+    let Some(accounts_json) = accounts_json.as_array() else {
+        return Err(
+            "That backup contains a damaged account list. Nothing was changed.".to_string(),
+        );
+    };
+    if accounts_json.len() > TIMDRAMA_MAX_ACCOUNTS {
+        return Err(
+            "That backup contains an implausible number of accounts. Nothing was changed."
+                .to_string(),
+        );
+    }
+    let existing_profile_by_id: HashMap<&str, &str> = existing_accounts
+        .iter()
+        .map(|(id, profile_id)| (id.as_str(), profile_id.as_str()))
+        .collect();
+    let existing_profile_ids: HashSet<&str> = existing_accounts
+        .iter()
+        .map(|(_, profile_id)| profile_id.as_str())
+        .collect();
+    let mut accounts: Vec<crate::store::Account> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut used_profile_ids: HashSet<String> = HashSet::new();
+    let mut skipped_accounts = 0usize;
+    for item in accounts_json {
+        let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
+            skipped_accounts += 1;
+            continue;
+        };
+        if crate::store::safe_id_component(id) != id || !seen_ids.insert(id.to_string()) {
+            skipped_accounts += 1;
+            continue;
+        }
+        let profile_id = match existing_profile_by_id.get(id) {
+            // Same account already on this desktop: keep its
+            // browser profile/session.
+            Some(existing) => (*existing).to_string(),
+            None => {
+                // Desktop exports carry profileId as an extra
+                // field (Android ignores it); reuse it only when
+                // it is a valid UUID that no existing or imported
+                // account already owns.
+                let claimed = item.get("profileId").and_then(|v| v.as_str()).filter(|p| {
+                    uuid::Uuid::parse_str(p).is_ok()
+                        && !existing_profile_ids.contains(p)
+                        && !used_profile_ids.contains(*p)
+                });
+                claimed
+                    .map(str::to_string)
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+            }
+        };
+        if !used_profile_ids.insert(profile_id.clone()) {
+            skipped_accounts += 1;
+            continue;
+        }
+        let auto_approve = crate::autoapprove::AutoApproveConfig {
+            enabled: item
+                .get("autoApproveEnabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            smart: item
+                .get("autoApproveSmart")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            warned: item
+                .get("autoApproveWarned")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            trusted_sites: json_string_list(item.get("trustedSites")),
+            trusted_categories: json_string_list(item.get("trustedCategories")),
+            trusted_chats: json_string_list(item.get("trustedChats")),
+        }
+        // Backup import forces auto-approve off (repo rule), and
+        // the warning must be accepted again on this machine.
+        .sanitized(true);
+        accounts.push(crate::store::Account {
+            id: id.to_string(),
+            name: crate::wgconf::sanitize_name(
+                item.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                "Account",
+            ),
+            profile_id,
+            last_url: None,
+            email: item
+                .get("email")
+                .and_then(|v| v.as_str())
+                .and_then(normalize_email),
+            email_autofill: item
+                .get("emailAutofill")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+            last_active_at: item
+                .get("lastActiveMs")
+                .and_then(|v| v.as_u64())
+                .filter(|ms| *ms > 0)
+                .map(|ms| ms / 1_000),
+            sleeping: item
+                .get("sleeping")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            pinned: item
+                .get("pinned")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            auto_approve,
+            folder_id: item
+                .get("folderId")
+                .and_then(|v| v.as_str())
+                .filter(|f| !f.is_empty() && crate::store::safe_id_component(f) == *f)
+                .map(str::to_string),
+            weekly_used_pct: None,
+            additional_millions: None,
+        });
+    }
+    let active_account_id = pref_str("activeAccountId")
+        .filter(|active| accounts.iter().any(|a| &a.id == active))
+        .or_else(|| accounts.first().map(|a| a.id.clone()));
+
+    // ---- folders / projects (JSON-array strings in prefs)
+    let parse_organize = |key: &str| -> serde_json::Value {
+        pref_str(key)
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_else(|| serde_json::json!([]))
+    };
+    let mut folders: Vec<crate::organize::AccountFolder> =
+        serde_json::from_value(parse_organize("accountFolders")).unwrap_or_default();
+    let mut projects: Vec<crate::organize::Project> =
+        serde_json::from_value(parse_organize("projects")).unwrap_or_default();
+    if folders.len() > crate::organize::MAX_FOLDERS
+        || projects.len() > crate::organize::MAX_PROJECTS
+        || crate::organize::validate_strict(&folders, &projects).is_err()
+    {
+        // Organization is display metadata: a crafted folder/chat
+        // list must not reject the whole restore (accounts, rooms
+        // and sessions matter more), but it also must not smuggle
+        // a non-muse.ai chat link in. Drop it, keep the rest.
+        folders.clear();
+        projects.clear();
+        for account in &mut accounts {
+            account.folder_id = None;
+        }
+    }
+
+    // ---- VPN profiles (metadata + conf for the vault)
+    let vpn_json = payload
+        .get("vpnProfiles")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if vpn_json.len() > TIMDRAMA_MAX_PROFILES {
+        return Err(
+            "That backup contains an implausible number of VPN profiles. Nothing was changed."
+                .to_string(),
+        );
+    }
+    let mut profiles: Vec<crate::store::VpnProfileMeta> = Vec::new();
+    let mut profile_confs: Vec<(String, String)> = Vec::new();
+    let mut id_remap: HashMap<String, String> = HashMap::new();
+    let mut skipped_profiles = 0usize;
+    for item in &vpn_json {
+        let conf = item.get("conf").and_then(|v| v.as_str()).unwrap_or("");
+        if conf.is_empty() || conf.len() > TIMDRAMA_MAX_CONF_BYTES {
+            skipped_profiles += 1;
+            continue;
+        }
+        // The strict wgconf whitelist is the only config entry
+        // point; a broken/hostile conf skips that profile instead
+        // of failing the whole restore (Android does the same).
+        let Ok(parsed) = crate::wgconf::parse_wireguard_conf(conf) else {
+            skipped_profiles += 1;
+            continue;
+        };
+        let summary = crate::wgconf::summarize(&parsed);
+        let claimed_id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let id = if crate::store::safe_id_component(claimed_id) == claimed_id
+            && !claimed_id.is_empty()
+            && !existing_vault_ids.contains(claimed_id)
+            && !profiles.iter().any(|p| p.id == claimed_id)
+        {
+            claimed_id.to_string()
+        } else {
+            uuid::Uuid::new_v4().to_string()
+        };
+        if !claimed_id.is_empty() {
+            id_remap.insert(claimed_id.to_string(), id.clone());
+        }
+        profiles.push(crate::store::VpnProfileMeta {
+            id: id.clone(),
+            name: crate::wgconf::sanitize_name(
+                item.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                "VPN profile",
+            ),
+            // Android stores no provider; the conf is the truth.
+            provider: "WireGuard".to_string(),
+            endpoint_host: summary.endpoint_host,
+            endpoint_port: summary.endpoint_port,
+            config_hash: Some(crate::config_hash(conf)),
+        });
+        profile_confs.push((id, conf.to_string()));
+    }
+    let selected_profile_id = payload
+        .get("selectedProfileId")
+        .and_then(|v| v.as_str())
+        .and_then(|selected| id_remap.get(selected).cloned())
+        .filter(|selected| profiles.iter().any(|p| &p.id == selected))
+        .or_else(|| profiles.first().map(|p| p.id.clone()));
+
+    // ---- cookies per account (vault only, muse.ai only)
+    let mut cookies = Vec::new();
+    let mut cookies_failed = Vec::new();
+    if let Some(map) = payload.get("accountCookies").and_then(|v| v.as_object()) {
+        if map.len() > TIMDRAMA_MAX_ACCOUNTS {
+            return Err(
+                "That backup contains an implausible number of cookie entries. Nothing was changed."
+                    .to_string(),
+            );
+        }
+        for (account_id, raw) in map {
+            let Some(account) = accounts.iter().find(|a| &a.id == account_id) else {
+                cookies_failed.push(account_id.clone());
+                continue;
+            };
+            let parsed = raw
+                .as_str()
+                .ok_or_else(|| "not a string".to_string())
+                .and_then(|text| crate::cookie::parse_cookie_paste(text, "en"))
+                .and_then(|list| crate::cookie::validate_stored(&list).map(|()| list));
+            match parsed {
+                Ok(list) => cookies.push((account.id.clone(), account.name.clone(), list)),
+                Err(_) => cookies_failed.push(account.name.clone()),
+            }
+        }
+    }
+
+    let drama = sanitize_timdrama_drama(
+        payload
+            .get("timdramaPrefs")
+            .unwrap_or(&serde_json::Value::Null),
+    )?;
+    let (roomchat, rooms) =
+        sanitize_timdrama_roomchat(payload.get("roomchat").unwrap_or(&serde_json::Value::Null))?;
+    let ui_language = pref_str("uiLanguage").filter(|lang| matches!(lang.as_str(), "en" | "id"));
+
+    Ok(TimdramaImport {
+        accounts,
+        active_account_id,
+        folders,
+        projects,
+        profiles,
+        profile_confs,
+        selected_profile_id,
+        cookies,
+        cookies_failed,
+        drama,
+        roomchat,
+        rooms,
+        skipped_accounts,
+        skipped_profiles,
+        ui_language,
+    })
+}
+
+/// Build the Android-shaped payload from desktop state. Confs and
+/// cookies are read from the vault by the command layer and passed
+/// in; they land only inside the encrypted file.
+pub fn build_timdrama_payload(
+    state: &State,
+    profile_confs: &[(String, String)],
+    account_cookies: &[(String, Vec<crate::cookie::StoredCookie>)],
+    drama: &serde_json::Value,
+    roomchat: &serde_json::Value,
+    exported_at_ms: u64,
+    version_name: &str,
+) -> Result<serde_json::Value, String> {
+    let accounts: Vec<serde_json::Value> = state
+        .accounts
+        .iter()
+        .map(|account| {
+            serde_json::json!({
+                "id": account.id,
+                "name": account.name,
+                "email": account.email.clone().unwrap_or_default(),
+                "emailAutofill": account.email_autofill,
+                "lastActiveMs": account.last_active_at.map(|s| s * 1_000).unwrap_or(0),
+                "sessionStatus": "NOT_OPENED",
+                "sleeping": account.sleeping,
+                "pinned": account.pinned,
+                // Android import forces this off; exported as-is.
+                "autoApproveEnabled": account.auto_approve.enabled,
+                "autoApproveWarned": account.auto_approve.warned,
+                "autoApproveSmart": account.auto_approve.smart,
+                "trustedSites": account.auto_approve.trusted_sites,
+                "trustedCategories": account.auto_approve.trusted_categories,
+                "trustedChats": account.auto_approve.trusted_chats,
+                "folderId": account.folder_id.clone().unwrap_or_default(),
+                // Extra field Android ignores (its loader reads
+                // known keys only); lets a desktop re-import keep
+                // the same browser profile.
+                "profileId": account.profile_id,
+            })
+        })
+        .collect();
+    let endpoint_label = |meta: &crate::store::VpnProfileMeta| -> String {
+        if meta.endpoint_host.contains(':') {
+            format!("[{}]:{}", meta.endpoint_host, meta.endpoint_port)
+        } else {
+            format!("{}:{}", meta.endpoint_host, meta.endpoint_port)
+        }
+    };
+    let profiles_meta: Vec<serde_json::Value> = state
+        .profiles
+        .iter()
+        .map(|meta| {
+            serde_json::json!({
+                "id": meta.id,
+                "name": meta.name,
+                "endpoint": endpoint_label(meta),
+            })
+        })
+        .collect();
+    let conf_by_id: std::collections::HashMap<&str, &str> = profile_confs
+        .iter()
+        .map(|(id, conf)| (id.as_str(), conf.as_str()))
+        .collect();
+    let vpn_profiles: Vec<serde_json::Value> = state
+        .profiles
+        .iter()
+        .filter_map(|meta| {
+            conf_by_id.get(meta.id.as_str()).map(|conf| {
+                serde_json::json!({
+                    "id": meta.id,
+                    "name": meta.name,
+                    "endpoint": endpoint_label(meta),
+                    "conf": conf,
+                })
+            })
+        })
+        .collect();
+    let mut cookies_obj = serde_json::Map::new();
+    for (account_id, cookies) in account_cookies {
+        if cookies.is_empty() || !state.accounts.iter().any(|a| &a.id == account_id) {
+            continue;
+        }
+        // Android serializeCookies shape (JSON-array string), so
+        // domain/path survive; its parser also accepts headers.
+        let text = serde_json::to_string(cookies).map_err(|e| e.to_string())?;
+        cookies_obj.insert(account_id.clone(), serde_json::Value::String(text));
+    }
+    let (roomchat, _rooms) = sanitize_timdrama_roomchat(roomchat)?;
+    // Android applies musedeckPrefs wholesale into
+    // SharedPreferences: omit empty optionals instead of writing
+    // "" over a real value on the phone.
+    let mut prefs = serde_json::Map::new();
+    prefs.insert(
+        "accounts".to_string(),
+        serde_json::Value::String(serde_json::to_string(&accounts).map_err(|e| e.to_string())?),
+    );
+    if let Some(active) = &state.active_account_id {
+        prefs.insert(
+            "activeAccountId".to_string(),
+            serde_json::Value::String(active.clone()),
+        );
+    }
+    prefs.insert(
+        "profiles".to_string(),
+        serde_json::Value::String(
+            serde_json::to_string(&profiles_meta).map_err(|e| e.to_string())?,
+        ),
+    );
+    if let Some(selected) = &state.selected_profile_id {
+        prefs.insert(
+            "selectedProfileId".to_string(),
+            serde_json::Value::String(selected.clone()),
+        );
+    }
+    prefs.insert(
+        "accountFolders".to_string(),
+        serde_json::Value::String(
+            serde_json::to_string(&state.folders).map_err(|e| e.to_string())?,
+        ),
+    );
+    prefs.insert(
+        "projects".to_string(),
+        serde_json::Value::String(
+            serde_json::to_string(&state.projects).map_err(|e| e.to_string())?,
+        ),
+    );
+    if let Some(lang) = &state.ui_language {
+        prefs.insert(
+            "uiLanguage".to_string(),
+            serde_json::Value::String(lang.clone()),
+        );
+    }
+    Ok(serde_json::json!({
+        "app": "Tim Drama Muse",
+        "exportedAtMs": exported_at_ms,
+        "versionName": version_name,
+        "musedeckPrefs": prefs,
+        "timdramaPrefs": sanitize_timdrama_drama(drama)?,
+        "roomchat": roomchat,
+        "vpnProfiles": vpn_profiles,
+        "selectedProfileId": state.selected_profile_id.clone().unwrap_or_default(),
+        "accountCookies": cookies_obj,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -572,5 +1418,298 @@ mod tests {
         let tampered = text.replacen("ciphertext\": \"", "ciphertext\": \"AAAA", 1);
         assert!(decrypt_backup(&tampered, "correct horse battery").is_err());
         assert!(encrypt_backup(&payload(), "short").is_err());
+    }
+    // ---- Tim Drama (Android) compatibility ----
+
+    fn timdrama_payload() -> serde_json::Value {
+        // Throwaway WireGuard keys (same fixtures as wgconf tests).
+        let conf = "[Interface]\nPrivateKey = uCTIK+56CPyCvwJxmU5dBfuyJvPuSXAq1FzHdnIxe1Q=\nAddress = 10.200.200.2/32\n[Peer]\nPublicKey = QP+A67Z2UBrMgvNIdHv8gPel5URWNLS4B3ZQ2hQIZlg=\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = nl.example.com:51820\n";
+        let accounts = serde_json::json!([
+            {
+                "id": "acc-1", "name": "Sutradara", "email": "A@Example.com",
+                "emailAutofill": true, "lastActiveMs": 1_700_000_000_000u64,
+                "sessionStatus": "MUSE_LOADED", "sleeping": false, "pinned": true,
+                "autoApproveEnabled": true, "autoApproveWarned": true,
+                "autoApproveSmart": true, "trustedSites": ["example.com"],
+                "trustedCategories": ["open-site"], "trustedChats": [],
+                "folderId": "f1"
+            },
+            { "id": "../evil", "name": "Traversal" },
+            { "id": "acc-2", "name": "Penulis", "email": "not-an-email", "folderId": "" }
+        ]);
+        serde_json::json!({
+            "app": "Tim Drama Muse",
+            "exportedAtMs": 1_700_000_000_000u64,
+            "versionName": "1.0",
+            "musedeckPrefs": {
+                "accounts": accounts.to_string(),
+                "activeAccountId": "acc-2",
+                "accountFolders": "[{\"id\":\"f1\",\"name\":\"Tim\",\"collapsed\":false}]",
+                "projects": "[]",
+                "uiLanguage": "id"
+            },
+            "timdramaPrefs": {
+                "role_assignments": "{\"Sutradara\":\"acc-1\"}",
+                "episode_title": "Ep 1",
+                "talk_token": "talk-secret",
+                "talk_token_enc": "device-blob"
+            },
+            "roomchat": {
+                "url": "https://example.supabase.co",
+                "anon": "sb_publishable_example",
+                "draft": "",
+                "aiActivated": "{}",
+                "roomsJson": "[{\"id\":\"r1\",\"name\":\"Room\",\"token\":\"member-secret\"}]"
+            },
+            "vpnProfiles": [
+                { "id": "vpn-1", "name": "NL", "endpoint": "nl.example.com:51820", "conf": conf },
+                { "id": "vpn-bad", "name": "Broken", "endpoint": "", "conf": "not a conf" }
+            ],
+            "selectedProfileId": "vpn-1",
+            "accountCookies": {
+                "acc-1": "[{\"name\":\"session\",\"value\":\"abc123\",\"domain\":\".muse.ai\",\"path\":\"/\"}]",
+                "acc-2": "[{\"name\":\"session\",\"value\":\"x\",\"domain\":\".google.com\",\"path\":\"/\"}]",
+                "ghost": "session=zzz"
+            }
+        })
+    }
+
+    #[test]
+    fn timdrama_roundtrip_and_no_plaintext() {
+        let payload = timdrama_payload();
+        let text = encrypt_timdrama_backup(&payload, "correct horse battery").unwrap();
+        assert!(!text.contains("talk-secret"));
+        assert!(!text.contains("member-secret"));
+        assert!(!text.contains("PrivateKey"));
+        assert!(!text.contains("abc123"));
+        let envelope: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(envelope["format"], "timdrama-muse-backup");
+        assert_eq!(envelope["version"], 1);
+        assert_eq!(envelope["kdf"], "PBKDF2WithHmacSHA256");
+        assert_eq!(envelope["iterations"], 210_000);
+        let back = decrypt_timdrama_backup(&text, "correct horse battery").unwrap();
+        assert_eq!(back, payload);
+        assert!(encrypt_timdrama_backup(&payload, "short").is_err());
+    }
+
+    #[test]
+    fn timdrama_wrong_password_and_foreign_file() {
+        let text = encrypt_timdrama_backup(&timdrama_payload(), "correct horse battery").unwrap();
+        let err = decrypt_timdrama_backup(&text, "wrong password").unwrap_err();
+        assert!(err.contains("password is wrong"));
+        assert!(decrypt_timdrama_backup("not json", "whatever123").is_err());
+        assert!(decrypt_timdrama_backup("{\"format\":\"other\"}", "whatever123").is_err());
+        // A desktop Argon2 backup is foreign here, and vice versa.
+        let desktop = encrypt_backup(&payload(), "correct horse battery").unwrap();
+        assert!(decrypt_timdrama_backup(&desktop, "correct horse battery").is_err());
+        assert!(decrypt_backup(&text, "correct horse battery").is_err());
+        // Tampered ciphertext must not decrypt.
+        let tampered = text.replacen("\"data\": \"", "\"data\": \"AAAA", 1);
+        assert!(decrypt_timdrama_backup(&tampered, "correct horse battery").is_err());
+        // Absurd iteration counts are rejected before deriving.
+        let mut envelope: serde_json::Value = serde_json::from_str(&text).unwrap();
+        envelope["iterations"] = serde_json::json!(10);
+        assert!(decrypt_timdrama_backup(&envelope.to_string(), "correct horse battery").is_err());
+    }
+
+    #[test]
+    fn timdrama_payload_maps_to_desktop_state() {
+        let import =
+            parse_timdrama_payload(&timdrama_payload(), &[], &std::collections::HashSet::new())
+                .unwrap();
+        // Traversal id skipped, the rest mapped.
+        assert_eq!(import.accounts.len(), 2);
+        assert_eq!(import.skipped_accounts, 1);
+        let first = &import.accounts[0];
+        assert_eq!(first.name, "Sutradara");
+        assert_eq!(first.email.as_deref(), Some("a@example.com"));
+        assert_eq!(first.last_active_at, Some(1_700_000_000));
+        assert!(first.pinned);
+        assert_eq!(first.folder_id.as_deref(), Some("f1"));
+        // Auto-approve forced off + warning reset, trust list kept.
+        assert!(!first.auto_approve.enabled);
+        assert!(!first.auto_approve.smart);
+        assert!(!first.auto_approve.warned);
+        assert_eq!(first.auto_approve.trusted_sites, vec!["example.com"]);
+        // Fresh browser profile UUID generated (Android has none).
+        assert!(uuid::Uuid::parse_str(&first.profile_id).is_ok());
+        assert_ne!(first.profile_id, import.accounts[1].profile_id);
+        // Bad e-mail dropped, not guessed.
+        assert!(import.accounts[1].email.is_none());
+        assert_eq!(import.active_account_id.as_deref(), Some("acc-2"));
+        assert_eq!(import.folders.len(), 1);
+        assert_eq!(import.ui_language.as_deref(), Some("id"));
+        // Broken conf skipped; good profile meta from parsed conf.
+        assert_eq!(import.profiles.len(), 1);
+        assert_eq!(import.skipped_profiles, 1);
+        assert_eq!(import.profiles[0].endpoint_host, "nl.example.com");
+        assert_eq!(import.profiles[0].endpoint_port, 51820);
+        assert_eq!(import.selected_profile_id.as_deref(), Some("vpn-1"));
+        assert_eq!(import.profile_confs.len(), 1);
+        // Cookies: muse.ai stored, foreign domain + ghost refused.
+        assert_eq!(import.cookies.len(), 1);
+        assert_eq!(import.cookies[0].0, "acc-1");
+        assert_eq!(import.cookies[0].2[0].domain, "muse.ai");
+        assert_eq!(import.cookies_failed.len(), 2);
+        // Drama/roomchat sanitized; device blob never crosses.
+        assert_eq!(import.drama["talk_token"], "talk-secret");
+        assert!(import.drama.get("talk_token_enc").is_none());
+        assert_eq!(import.rooms, 1);
+        assert_eq!(import.roomchat["anon"], "sb_publishable_example");
+    }
+
+    #[test]
+    fn timdrama_existing_profile_and_vault_collisions() {
+        // acc-1 already on desktop: its browser profile is kept.
+        let existing = vec![(
+            "acc-1".to_string(),
+            "22222222-2222-4222-8222-222222222222".to_string(),
+        )];
+        // vpn-1 collides with a desktop alt-route vault entry.
+        let vault_ids: std::collections::HashSet<String> =
+            ["vpn-1".to_string()].into_iter().collect();
+        let import = parse_timdrama_payload(&timdrama_payload(), &existing, &vault_ids).unwrap();
+        assert_eq!(
+            import.accounts[0].profile_id,
+            "22222222-2222-4222-8222-222222222222"
+        );
+        assert_ne!(import.profiles[0].id, "vpn-1");
+        assert_eq!(
+            import.selected_profile_id.as_deref(),
+            Some(import.profiles[0].id.as_str())
+        );
+        assert_eq!(import.profile_confs[0].0, import.profiles[0].id);
+    }
+
+    #[test]
+    fn timdrama_export_payload_is_android_shaped() {
+        let mut state = State::default();
+        state.accounts.push(Account {
+            id: "acc-1".into(),
+            name: "Sutradara".into(),
+            profile_id: "11111111-1111-4111-8111-111111111111".into(),
+            last_url: None,
+            email: Some("a@example.com".into()),
+            email_autofill: true,
+            last_active_at: Some(1_700_000_000),
+            sleeping: false,
+            pinned: false,
+            auto_approve: crate::autoapprove::AutoApproveConfig::default(),
+            folder_id: None,
+            weekly_used_pct: None,
+            additional_millions: None,
+        });
+        state.active_account_id = Some("acc-1".into());
+        state.profiles.push(VpnProfileMeta {
+            id: "vpn-1".into(),
+            name: "NL".into(),
+            provider: "proton".into(),
+            endpoint_host: "nl.example.com".into(),
+            endpoint_port: 51820,
+            config_hash: None,
+        });
+        state.selected_profile_id = Some("vpn-1".into());
+        let confs = vec![(
+            "vpn-1".to_string(),
+            "[Interface]\nPrivateKey = x".to_string(),
+        )];
+        let cookies = vec![(
+            "acc-1".to_string(),
+            vec![crate::cookie::StoredCookie {
+                name: "session".into(),
+                value: "abc123".into(),
+                domain: "muse.ai".into(),
+                path: "/".into(),
+            }],
+        )];
+        // Frontend shapes: drama with a nested object, roomchat
+        // with a rooms array instead of roomsJson.
+        let drama = serde_json::json!({
+            "role_assignments": { "Sutradara": "acc-1" },
+            "episode_title": "Ep 1",
+            "talk_token_enc": "device-blob"
+        });
+        let roomchat = serde_json::json!({
+            "url": "https://example.supabase.co",
+            "anon": "sb_publishable_example",
+            "rooms": [{ "id": "r1", "token": "member-secret" }]
+        });
+        let payload = build_timdrama_payload(
+            &state,
+            &confs,
+            &cookies,
+            &drama,
+            &roomchat,
+            1_700_000_000_000,
+            "0.4.1",
+        )
+        .unwrap();
+        assert_eq!(payload["app"], "Tim Drama Muse");
+        assert_eq!(payload["selectedProfileId"], "vpn-1");
+        let accounts: serde_json::Value =
+            serde_json::from_str(payload["musedeckPrefs"]["accounts"].as_str().unwrap()).unwrap();
+        assert_eq!(accounts[0]["id"], "acc-1");
+        assert_eq!(accounts[0]["lastActiveMs"], 1_700_000_000_000u64);
+        assert_eq!(accounts[0]["sessionStatus"], "NOT_OPENED");
+        assert_eq!(
+            payload["vpnProfiles"][0]["endpoint"],
+            "nl.example.com:51820"
+        );
+        assert!(payload["vpnProfiles"][0]["conf"]
+            .as_str()
+            .unwrap()
+            .contains("PrivateKey"));
+        // Nested drama object stringified like Android prefs.
+        assert_eq!(
+            payload["timdramaPrefs"]["role_assignments"],
+            "{\"Sutradara\":\"acc-1\"}"
+        );
+        assert!(payload["timdramaPrefs"].get("talk_token_enc").is_none());
+        assert!(payload["roomchat"]["roomsJson"]
+            .as_str()
+            .unwrap()
+            .contains("member-secret"));
+        // Cookie string is the Android serializeCookies shape and
+        // round-trips through the desktop parser.
+        let cookie_text = payload["accountCookies"]["acc-1"].as_str().unwrap();
+        let parsed = crate::cookie::parse_cookie_paste(cookie_text, "en").unwrap();
+        assert_eq!(parsed[0].value, "abc123");
+        // Full circle: encrypt -> decrypt -> parse keeps profileId.
+        let text = encrypt_timdrama_backup(&payload, "correct horse battery").unwrap();
+        let back = decrypt_timdrama_backup(&text, "correct horse battery").unwrap();
+        let import = parse_timdrama_payload(&back, &[], &std::collections::HashSet::new()).unwrap();
+        assert_eq!(
+            import.accounts[0].profile_id,
+            "11111111-1111-4111-8111-111111111111"
+        );
+        assert_eq!(import.cookies.len(), 1);
+        assert_eq!(import.rooms, 1);
+    }
+
+    #[test]
+    fn timdrama_roomchat_rejects_secret_key_and_bad_rooms() {
+        let secret = serde_json::json!({
+            "url": "https://example.supabase.co",
+            "anon": "sb_secret_example",
+            "roomsJson": "[]"
+        });
+        assert!(sanitize_timdrama_roomchat(&secret).is_err());
+        let bad_rooms = serde_json::json!({ "roomsJson": "not json" });
+        assert!(sanitize_timdrama_roomchat(&bad_rooms).is_err());
+        let bad_url = serde_json::json!({ "url": "http://example.com", "roomsJson": "[]" });
+        assert!(sanitize_timdrama_roomchat(&bad_url).is_err());
+    }
+
+    #[test]
+    fn timdrama_filename_stamp() {
+        // 2023-11-14T22:13:20Z
+        assert_eq!(
+            timdrama_backup_filename(1_700_000_000),
+            "timdrama-backup-20231114-2213.json"
+        );
+        assert_eq!(
+            timdrama_backup_filename(0),
+            "timdrama-backup-19700101-0000.json"
+        );
     }
 }
