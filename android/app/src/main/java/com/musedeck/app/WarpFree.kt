@@ -138,7 +138,7 @@ object WarpFree {
             var tmp = x2; x2 = x3; x3 = tmp
             tmp = z2; z2 = z3; z3 = tmp
         }
-        val result = mod(x2.multiply(z2.modPow(p.subtract(BigInteger.TWO), p)))
+        val result = mod(x2.multiply(z2.modPow(p.subtract(BigInteger.valueOf(2)), p)))
         val bytes = result.toByteArray()
         val out = ByteArray(32)
         // BigInteger big-endian -> little-endian 32 byte.
