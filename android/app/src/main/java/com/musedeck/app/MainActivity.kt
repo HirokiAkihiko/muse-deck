@@ -386,10 +386,12 @@ class MainActivity : AppCompatActivity() {
     // menu sendiri, keluar dari daftar Akun (folder tetap di
     // Akun) — sama seperti halaman Project desktop.
     private enum class DeckTab {
-        DRAMA, CHAT, ACCOUNTS, PROJECTS, FILES, PRIVACY, SETTINGS
+        DRAMA, GROUP, CHAT, ACCOUNTS, PROJECTS, FILES, PRIVACY, SETTINGS
     }
     private var currentTab: DeckTab = DeckTab.DRAMA
     private var dramaPage: DramaPage? = null
+    private var groupPage: FrameLayout? = null
+    private var embeddedRoomPage: RoomPage? = null
     private var chatPage: LinearLayout? = null
     private var accountsPage: LinearLayout? = null
     private var projectsPage: LinearLayout? = null
@@ -1565,7 +1567,10 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             )
         }
-        dramaPage = DramaPage(this, store, { showTab(DeckTab.CHAT) }, { showTab(DeckTab.ACCOUNTS) }, { roomBroadcastDialog() })
+        dramaPage = DramaPage(this, store, { showTab(DeckTab.CHAT) }, { showTab(DeckTab.ACCOUNTS) }, { showTab(DeckTab.GROUP) })
+        groupPage = FrameLayout(this).apply {
+            setBackgroundColor(canvas)
+        }
         chatPage = buildChatPage()
         accountsPage = buildHubSheet()
         projectsPage = buildProjectsPage()
@@ -1573,7 +1578,7 @@ class MainActivity : AppCompatActivity() {
         privacyPage = buildPrivacyPage()
         settingsPage = buildSettingsPage()
         for (page in listOf<View?>(
-            dramaPage?.root, chatPage, accountsPage, projectsPage,
+            dramaPage?.root, groupPage, chatPage, accountsPage, projectsPage,
             filesPage, privacyPage, settingsPage
         )) {
             pages.addView(
@@ -1585,6 +1590,9 @@ class MainActivity : AppCompatActivity() {
             )
         }
         shell.addView(pages)
+        // Tab Grup yang sudah hidup pindah ke wadah barunya;
+        // posisi chat + polling tidak dibangun ulang.
+        groupPage?.let { embeddedRoomPage?.reattachTo(it) }
         shell.addView(buildBottomNav())
         val frame = FrameLayout(this).apply {
             setBackgroundColor(canvas)
@@ -1623,20 +1631,21 @@ class MainActivity : AppCompatActivity() {
         }
         val items = listOf(
             Triple(DeckTab.DRAMA, "🎬", s("Drama", "Drama")),
+            Triple(DeckTab.GROUP, "👥", s("Grup", "Group")),
             Triple(DeckTab.CHAT, "💬", s("Chat", "Chat")),
-            Triple(DeckTab.ACCOUNTS, "👥", s("Akun", "Accounts")),
+            Triple(DeckTab.ACCOUNTS, "👤", s("Akun", "Accounts")),
             Triple(DeckTab.PROJECTS, "🗂", s("Project", "Projects")),
             Triple(DeckTab.FILES, "📁", s("File", "Files")),
             Triple(DeckTab.PRIVACY, "🛡", s("Privasi", "Privacy")),
             Triple(DeckTab.SETTINGS, "⚙", s("Setelan", "Settings"))
         )
         for ((tab, icon, text) in items) {
-            val iconView = label(icon, 20f).apply {
+            val iconView = label(icon, 18f).apply {
                 gravity = Gravity.CENTER
             }
             // 6 tab: label sedikit lebih kecil supaya
             // "Setelan"/"Settings" tetap utuh di HP sempit.
-            val labelView = label(text, 10.5f, bold = true).apply {
+            val labelView = label(text, 9.5f, bold = true).apply {
                 gravity = Gravity.CENTER
                 isSingleLine = true
                 ellipsize = null
@@ -1645,7 +1654,7 @@ class MainActivity : AppCompatActivity() {
                 // "Settings"/"Setelan" mid-word.
                 androidx.core.widget.TextViewCompat
                     .setAutoSizeTextTypeUniformWithConfiguration(
-                        this, 8, 11, 1,
+                        this, 7, 10, 1,
                         android.util.TypedValue
                             .COMPLEX_UNIT_SP
                     )
@@ -1708,9 +1717,12 @@ class MainActivity : AppCompatActivity() {
 
     /** Pindah tab: hanya visibilitas + segarkan isi tab tujuan. */
     private fun showTab(tab: DeckTab) {
+        if (tab != DeckTab.GROUP) embeddedRoomPage?.onTabHidden()
         currentTab = tab
         dramaPage?.root?.visibility =
             if (tab == DeckTab.DRAMA) View.VISIBLE else View.GONE
+        groupPage?.visibility =
+            if (tab == DeckTab.GROUP) View.VISIBLE else View.GONE
         chatPage?.visibility =
             if (tab == DeckTab.CHAT) View.VISIBLE else View.GONE
         accountsPage?.visibility =
@@ -1752,6 +1764,7 @@ class MainActivity : AppCompatActivity() {
             DeckTab.DRAMA -> dramaPage?.refresh(
                 accounts, activeAccountId, statusText.text.toString()
             )
+            DeckTab.GROUP -> ensureEmbeddedRoomPage()
             DeckTab.CHAT -> updateRouteChip()
             DeckTab.ACCOUNTS -> refreshHub()
             DeckTab.PROJECTS -> refreshProjects()
@@ -2823,6 +2836,14 @@ class MainActivity : AppCompatActivity() {
                 "Group chat for Director + Muse roles, send to all accounts"
             )
         ) { roomBroadcastDialog() })
+        content.addView(menuRowRich(
+            "💾",
+            s("Backup Pindah HP", "Phone-Move Backup"),
+            s(
+                "Ekspor/impor akun, peran, room, sesi — terenkripsi kata sandi",
+                "Export/import accounts, roles, rooms, sessions — password-encrypted"
+            )
+        ) { backupDialog() })
         content.addView(sectionTitle(s("Koneksi & Privasi", "Connection & Privacy")))
         content.addView(menuRowRich(
             "🛡",
@@ -2902,13 +2923,512 @@ class MainActivity : AppCompatActivity() {
      * RPC ber-token. Tidak ada nama orang yang di-hardcode: nama
      * pemilik/member selalu dari isian pengguna atau link undangan.
      */
+
+    // ---------------- Backup pindah HP ----------------
+    // Satu file terenkripsi kata sandi (Backup.kt) berisi seluruh
+    // konfigurasi: akun + peran, room + token, Supabase, series
+    // bible, papan episode, ledger Flow, profil VPN, dan cookie
+    // sesi muse.ai per akun. File tidak pernah diunggah aplikasi;
+    // pengguna memilih lokasi simpan lewat SAF / share sheet.
+
+    private val backupSaveLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.CreateDocument("application/json")
+        ) { uri ->
+            val prefs = getSharedPreferences("musedeck", MODE_PRIVATE)
+            val text = prefs.getString("pending_backup_text", null)
+            prefs.edit().remove("pending_backup_text").apply()
+            if (uri == null || text.isNullOrEmpty()) return@registerForActivityResult
+            try {
+                contentResolver.openOutputStream(uri)?.use {
+                    it.write(text.toByteArray(Charsets.UTF_8))
+                } ?: throw IllegalStateException("stream kosong")
+                toast(
+                    s(
+                        "✅ Backup tersimpan. Jaga file + kata sandinya seperti kunci akun.",
+                        "✅ Backup saved. Guard the file + password like account keys."
+                    )
+                )
+            } catch (e: Exception) {
+                toast(
+                    s(
+                        "Backup gagal disimpan: ${e.message}",
+                        "Backup could not be saved: ${e.message}"
+                    )
+                )
+            }
+        }
+
+    private val backupImportLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val text = try {
+                contentResolver.openInputStream(uri)?.use {
+                    it.readBytes().toString(Charsets.UTF_8)
+                }
+            } catch (e: Exception) {
+                null
+            }
+            if (text.isNullOrBlank() || text.length > 20 * 1024 * 1024) {
+                toast(
+                    s(
+                        "File backup tidak terbaca atau terlalu besar.",
+                        "Backup file unreadable or too large."
+                    )
+                )
+                return@registerForActivityResult
+            }
+            backupPasswordDialog(import = true) { password ->
+                try {
+                    val payload = JSONObject(
+                        BackupCrypto.decrypt(password, text)
+                    )
+                    confirmBackupRestore(payload)
+                } catch (e: Exception) {
+                    toast(e.message ?: "Backup tidak bisa dibuka.")
+                }
+            }
+        }
+
+    private fun prefsToJson(
+        prefs: android.content.SharedPreferences,
+        exclude: Set<String> = emptySet()
+    ): JSONObject {
+        val obj = JSONObject()
+        for ((key, value) in prefs.all) {
+            if (key in exclude) continue
+            when (value) {
+                is String -> obj.put(key, value)
+                is Int -> obj.put(key, value)
+                is Long -> obj.put(key, value)
+                is Float -> obj.put(key, value.toDouble())
+                is Boolean -> obj.put(key, value)
+                is Set<*> -> obj.put(
+                    key,
+                    org.json.JSONArray(value.map { it.toString() })
+                )
+            }
+        }
+        return obj
+    }
+
+    private fun applyPrefsJson(
+        prefs: android.content.SharedPreferences,
+        obj: JSONObject
+    ) {
+        val editor = prefs.edit()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            when (val value = obj.opt(key)) {
+                is String -> editor.putString(key, value)
+                is Int -> editor.putInt(key, value)
+                is Long -> editor.putLong(key, value)
+                is Double -> editor.putFloat(key, value.toFloat())
+                is Boolean -> editor.putBoolean(key, value)
+                is org.json.JSONArray -> {
+                    val set = mutableSetOf<String>()
+                    for (i in 0 until value.length()) {
+                        set.add(value.optString(i))
+                    }
+                    editor.putStringSet(key, set)
+                }
+            }
+        }
+        editor.commit()
+    }
+
+    /** Payload backup lengkap (belum terenkripsi; hanya di memori). */
+    private fun buildBackupPayload(): JSONObject {
+        flushCookies()
+        val payload = JSONObject()
+        payload.put("app", "Tim Drama Muse")
+        payload.put("exportedAtMs", System.currentTimeMillis())
+        payload.put("versionName", BuildConfig.VERSION_NAME)
+
+        // Akun, folder, project, isolasi, bahasa, notifikasi.
+        // URI folder download tidak ikut: izin SAF tidak pindah HP.
+        payload.put(
+            "musedeckPrefs",
+            prefsToJson(
+                getSharedPreferences("musedeck", MODE_PRIVATE),
+                exclude = setOf("downloadTreeUri", "pending_backup_text")
+            )
+        )
+
+        // Peran, papan episode, series bible, ledger Flow, Talk.
+        val dramaPrefs = getSharedPreferences("timdrama", MODE_PRIVATE)
+        val dramaJson = prefsToJson(
+            dramaPrefs, exclude = setOf("talk_token_enc")
+        )
+        val talkEnc = dramaPrefs.getString("talk_token_enc", "").orEmpty()
+        if (talkEnc.isNotBlank()) {
+            try {
+                // Didekripsi hanya untuk masuk file backup
+                // terenkripsi kata sandi; di HP tujuan dienkripsi
+                // ulang dengan Keystore HP itu.
+                dramaJson.put("talk_token", store.decryptSecret(talkEnc))
+            } catch (e: Exception) {
+                // Token lama tidak terbaca: backup jalan tanpa dia.
+            }
+        }
+        payload.put("timdramaPrefs", dramaJson)
+
+        // Room grup: Supabase + daftar room beserta tokennya.
+        val roomPrefs = getSharedPreferences("roomchat", MODE_PRIVATE)
+        val roomJson = JSONObject()
+        roomJson.put("url", roomPrefs.getString("url", "").orEmpty())
+        roomJson.put("anon", roomPrefs.getString("anon", "").orEmpty())
+        roomJson.put("draft", roomPrefs.getString("draft", "").orEmpty())
+        val roomsEnc = roomPrefs.getString("rooms_json_enc", null)
+        val roomsPlain = when {
+            !roomsEnc.isNullOrBlank() -> try {
+                store.decryptSecret(roomsEnc)
+            } catch (e: Exception) {
+                "[]"
+            }
+            else -> roomPrefs.getString("rooms_json", "[]") ?: "[]"
+        }
+        roomJson.put("roomsJson", roomsPlain)
+        payload.put("roomchat", roomJson)
+
+        // Profil VPN beserta isi .conf-nya (rahasia, hanya di
+        // dalam file backup terenkripsi).
+        val vpnArr = org.json.JSONArray()
+        for (profile in profiles) {
+            try {
+                vpnArr.put(
+                    JSONObject()
+                        .put("id", profile.id)
+                        .put("name", profile.name)
+                        .put("endpoint", profile.endpoint)
+                        .put("conf", store.readConfText(profile.id))
+                )
+            } catch (e: Exception) {
+                // Profil rusak dilewati, bukan menggagalkan backup.
+            }
+        }
+        payload.put("vpnProfiles", vpnArr)
+        payload.put("selectedProfileId", store.selectedProfileId ?: "")
+
+        // Cookie sesi muse.ai per akun: gabungan cookie hidup di
+        // profil WebView + cookie impor tersimpan. Ini yang bikin
+        // pindah HP tanpa login ulang (selama sesi belum kedaluwarsa
+        // / dicabut server).
+        val cookiesObj = JSONObject()
+        for (account in accounts) {
+            val merged = linkedMapOf<String, ImportedCookie>()
+            for (cookie in store.loadAccountCookies(account.id)) {
+                merged[cookie.name] = cookie
+            }
+            val live = cookieHeader(account.id, "https://muse.ai/")
+            if (!live.isNullOrBlank()) {
+                try {
+                    for (cookie in parseCookieImport(live)) {
+                        merged[cookie.name] = cookie
+                    }
+                } catch (e: Exception) {
+                    // Header cookie aneh: pakai yang tersimpan saja.
+                }
+            }
+            if (merged.isNotEmpty()) {
+                cookiesObj.put(
+                    account.id, serializeCookies(merged.values.toList())
+                )
+            }
+        }
+        payload.put("accountCookies", cookiesObj)
+        return payload
+    }
+
+    private fun backupPasswordDialog(
+        import: Boolean,
+        onPassword: (CharArray) -> Unit
+    ) {
+        val input = EditText(this).apply {
+            hint = s("Kata sandi backup", "Backup password")
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+        }
+        val confirmInput = EditText(this).apply {
+            hint = s("Ulangi kata sandi", "Repeat password")
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+            addView(input)
+            if (!import) addView(confirmInput)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(
+                if (import) {
+                    s("🔐 Buka Backup", "🔐 Open Backup")
+                } else {
+                    s("🔐 Kata Sandi Backup", "🔐 Backup Password")
+                }
+            )
+            .setMessage(
+                if (import) {
+                    s(
+                        "Masukkan kata sandi file backup ini.",
+                        "Enter this backup file's password."
+                    )
+                } else {
+                    s(
+                        "Backup berisi token room, profil VPN, dan cookie sesi akun — setara kunci masuk. Enkripsi AES-256 dengan kata sandi ini (min. 8 karakter). Lupa kata sandi = backup tidak bisa dibuka. File tidak diunggah ke mana pun.",
+                        "The backup holds room tokens, VPN profiles, and account session cookies — equal to sign-in keys. It is AES-256 encrypted with this password (min. 8 characters). A forgotten password cannot be recovered. The file is never uploaded."
+                    )
+                }
+            )
+            .setView(box)
+            .setNegativeButton(s("Batal", "Cancel"), null)
+            .setPositiveButton(
+                if (import) s("Buka", "Open") else s("Buat Backup", "Create Backup")
+            ) { _, _ ->
+                val password = input.text.toString()
+                when {
+                    password.length < 8 -> toast(
+                        s(
+                            "Kata sandi minimal 8 karakter.",
+                            "Password must be at least 8 characters."
+                        )
+                    )
+                    !import && password != confirmInput.text.toString() ->
+                        toast(
+                            s(
+                                "Kata sandi tidak sama, coba lagi.",
+                                "Passwords do not match, try again."
+                            )
+                        )
+                    else -> onPassword(password.toCharArray())
+                }
+            }
+            .show()
+    }
+
+    private fun exportBackup() {
+        backupPasswordDialog(import = false) { password ->
+            try {
+                val text = BackupCrypto.encrypt(
+                    password, buildBackupPayload().toString()
+                )
+                // Teks sudah terenkripsi kata sandi: aman menunggu
+                // picker SAF walau proses mati di tengah.
+                getSharedPreferences("musedeck", MODE_PRIVATE).edit()
+                    .putString("pending_backup_text", text).commit()
+                val stamp = java.text.SimpleDateFormat(
+                    "yyyyMMdd-HHmm", java.util.Locale.US
+                ).format(java.util.Date())
+                backupSaveLauncher.launch(
+                    "timdrama-backup-$stamp.json"
+                )
+            } catch (e: Exception) {
+                toast(
+                    s(
+                        "Backup gagal dibuat: ${e.message}",
+                        "Backup could not be created: ${e.message}"
+                    )
+                )
+            }
+        }
+    }
+
+    private fun confirmBackupRestore(payload: JSONObject) {
+        val accountCount = try {
+            org.json.JSONArray(
+                payload.optJSONObject("musedeckPrefs")
+                    ?.optString("accounts", "[]") ?: "[]"
+            ).length()
+        } catch (e: Exception) {
+            0
+        }
+        val roomCount = try {
+            org.json.JSONArray(
+                payload.optJSONObject("roomchat")
+                    ?.optString("roomsJson", "[]") ?: "[]"
+            ).length()
+        } catch (e: Exception) {
+            0
+        }
+        AlertDialog.Builder(this)
+            .setTitle(s("Pulihkan Backup?", "Restore Backup?"))
+            .setMessage(
+                s(
+                    "Backup berisi $accountCount akun dan $roomCount room. Memulihkan MENGGANTI konfigurasi aplikasi ini (akun, peran, room, VPN, sesi). Auto-approve dimatikan demi keamanan. Aplikasi akan dimulai ulang sesudahnya.",
+                    "This backup holds $accountCount accounts and $roomCount rooms. Restoring REPLACES this app's configuration (accounts, roles, rooms, VPN, sessions). Auto-approve is forced off for safety. The app restarts afterwards."
+                )
+            )
+            .setNegativeButton(s("Batal", "Cancel"), null)
+            .setPositiveButton(s("Pulihkan", "Restore")) { _, _ ->
+                try {
+                    applyBackupPayload(payload)
+                    toast(
+                        s(
+                            "✅ Backup dipulihkan, aplikasi dimulai ulang.",
+                            "✅ Backup restored, restarting the app."
+                        )
+                    )
+                    recreate()
+                } catch (e: Exception) {
+                    toast(
+                        s(
+                            "Restore gagal: ${e.message}",
+                            "Restore failed: ${e.message}"
+                        )
+                    )
+                }
+            }
+            .show()
+    }
+
+    private fun applyBackupPayload(payload: JSONObject) {
+        // 1) Prefs utama. Auto-approve dipaksa mati (aturan repo:
+        // backup import tidak boleh menghidupkannya diam-diam).
+        val musedeck = payload.optJSONObject("musedeckPrefs")
+            ?: JSONObject()
+        try {
+            val arr = org.json.JSONArray(
+                musedeck.optString("accounts", "[]")
+            )
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.put("autoApproveEnabled", false)
+            }
+            musedeck.put("accounts", arr.toString())
+        } catch (e: Exception) {
+            // Daftar akun rusak: biarkan loader yang menyaring.
+        }
+        applyPrefsJson(
+            getSharedPreferences("musedeck", MODE_PRIVATE), musedeck
+        )
+
+        // 2) Drama: peran, bible, papan episode, ledger, Talk.
+        val drama = payload.optJSONObject("timdramaPrefs") ?: JSONObject()
+        val talkToken = drama.optString("talk_token", "")
+        drama.remove("talk_token")
+        val dramaPrefs = getSharedPreferences("timdrama", MODE_PRIVATE)
+        applyPrefsJson(dramaPrefs, drama)
+        if (talkToken.isNotBlank()) {
+            dramaPrefs.edit()
+                .putString("talk_token_enc", store.encryptSecret(talkToken))
+                .commit()
+        }
+
+        // 3) Room grup + Supabase. Token room dienkripsi ulang
+        // dengan Keystore HP ini, tidak pernah plaintext.
+        val room = payload.optJSONObject("roomchat") ?: JSONObject()
+        getSharedPreferences("roomchat", MODE_PRIVATE).edit()
+            .putString("url", room.optString("url", ""))
+            .putString("anon", room.optString("anon", ""))
+            .putString("draft", room.optString("draft", ""))
+            .putString(
+                "rooms_json_enc",
+                store.encryptSecret(
+                    room.optString("roomsJson", "[]").ifBlank { "[]" }
+                )
+            )
+            .remove("rooms_json")
+            .remove("invite")
+            .putBoolean("rooms_migrated", true)
+            .commit()
+        embeddedRoomPage = null
+        activeRoomPage = null
+
+        // 4) Profil VPN: ganti seluruhnya dengan isi backup.
+        for (profile in store.loadProfiles()) {
+            store.deleteProfile(profile.id)
+        }
+        val vpnArr = payload.optJSONArray("vpnProfiles")
+        var firstProfileId: String? = null
+        if (vpnArr != null) {
+            for (i in 0 until vpnArr.length()) {
+                val item = vpnArr.optJSONObject(i) ?: continue
+                val conf = item.optString("conf", "")
+                if (conf.isBlank()) continue
+                try {
+                    val created = store.addProfile(
+                        item.optString("name", "Profil VPN"),
+                        conf,
+                        item.optString("endpoint", "")
+                    )
+                    if (firstProfileId == null) {
+                        firstProfileId = created.id
+                    }
+                } catch (e: Exception) {
+                    // Satu profil rusak tidak menggagalkan restore.
+                }
+            }
+        }
+        store.selectedProfileId = firstProfileId
+        profiles = store.loadProfiles()
+
+        // 5) Cookie sesi per akun: simpan terenkripsi + suntikkan
+        // ke profil WebView supaya langsung masuk tanpa login.
+        val cookiesObj = payload.optJSONObject("accountCookies")
+        if (cookiesObj != null) {
+            val ids = cookiesObj.keys()
+            while (ids.hasNext()) {
+                val accountId = ids.next()
+                try {
+                    val cookies = parseCookieImport(
+                        cookiesObj.optString(accountId, "")
+                    )
+                    if (cookies.isNotEmpty()) {
+                        store.saveAccountCookies(accountId, cookies)
+                        injectStoredCookies(accountId)
+                    }
+                } catch (e: Exception) {
+                    // Cookie satu akun rusak: akun itu login ulang,
+                    // restore lain tetap jalan.
+                }
+            }
+        }
+        accounts = store.loadAccounts()
+    }
+
+    private fun backupDialog() {
+        AlertDialog.Builder(this)
+            .setTitle(s("💾 Backup Pindah HP", "💾 Phone-Move Backup"))
+            .setMessage(
+                s(
+                    "Ekspor: satu file terenkripsi kata sandi berisi akun + peran, room grup + token, Supabase, series bible, papan episode, ledger Flow, profil VPN, dan cookie sesi (pindah HP tanpa login ulang selama sesi masih berlaku).\n\nImpor di HP baru: pasang aplikasi ini, buka menu ini, pilih file backup, masukkan kata sandi.\n\nFile setara kunci akun — simpan di tempat aman, jangan dibagikan ke siapa pun.",
+                    "Export: one password-encrypted file with accounts + roles, group rooms + tokens, Supabase, series bible, episode board, Flow ledger, VPN profiles, and session cookies (move phones without signing in again while sessions stay valid).\n\nImport on the new phone: install this app, open this menu, pick the backup file, enter the password.\n\nThe file equals account keys — store it safely, never share it."
+                )
+            )
+            .setNegativeButton(s("Tutup", "Close"), null)
+            .setNeutralButton(s("Impor Backup", "Import Backup")) { _, _ ->
+                backupImportLauncher.launch(
+                    arrayOf("application/json", "text/plain", "*/*")
+                )
+            }
+            .setPositiveButton(s("Ekspor Backup", "Export Backup")) { _, _ ->
+                exportBackup()
+            }
+            .show()
+    }
+
+
     private fun roomBroadcastDialog() {
-        val frame = rootFrame ?: run {
-            toast(s("Halaman belum siap, coba lagi.", "Page not ready, try again."))
+        // Ruang grup sekarang tab sendiri di navigasi bawah:
+        // satu ketuk dari mana pun, posisi chat tidak hilang
+        // saat pindah tab lalu kembali.
+        showTab(DeckTab.GROUP)
+    }
+
+    /** Buat RoomPage tertanam di tab Grup sekali, lalu pakai terus. */
+    private fun ensureEmbeddedRoomPage() {
+        val page = groupPage ?: return
+        val existing = embeddedRoomPage
+        if (existing != null) {
+            existing.onTabShown()
             return
         }
-        if (frame.findViewWithTag<View>("roomBroadcastPage") != null) return
-        RoomPage(frame).show()
+        val roomPage = RoomPage(page, embedded = true)
+        embeddedRoomPage = roomPage
+        roomPage.show()
     }
 
     /**
@@ -2927,7 +3447,10 @@ class MainActivity : AppCompatActivity() {
         val clientId: String = UUID.randomUUID().toString()
     )
 
-    private inner class RoomPage(private var frame: FrameLayout) {
+    private inner class RoomPage(
+        private var frame: FrameLayout,
+        private val embedded: Boolean = false
+    ) {
         private val prefs = getSharedPreferences("roomchat", MODE_PRIVATE)
         // Rooms carry member tokens: at rest they live only in the
         // Keystore-encrypted "rooms_json_enc" blob. Plaintext
@@ -3083,8 +3606,9 @@ class MainActivity : AppCompatActivity() {
                 )
             )
             activeRoomPage = this
-            // Tombol Back HP: dari detail kembali ke daftar room
-            // dulu, dari daftar menutup halaman — bukan pindah tab.
+            // Tombol Back HP: dari kelola kembali ke chat, dari
+            // chat kembali ke daftar room, dari daftar kembali
+            // ke tab Drama (mode tab) / menutup halaman (overlay).
             backCallback = object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
                     when {
@@ -3093,6 +3617,7 @@ class MainActivity : AppCompatActivity() {
                             render()
                         }
                         openSlug != null -> backToList()
+                        embedded -> showTab(DeckTab.DRAMA)
                         else -> closePage()
                     }
                 }
@@ -3100,7 +3625,42 @@ class MainActivity : AppCompatActivity() {
             onBackPressedDispatcher.addCallback(
                 this@MainActivity, backCallback!!
             )
+            if (embedded) {
+                // Tab Grup langsung membuka room terakhir dipakai,
+                // bukan daftar room: satu ketuk sampai chat.
+                val last = rooms.maxByOrNull { it.lastOpenedMs }
+                if (last != null && sharedUrl.isNotEmpty() &&
+                    sharedAnon.isNotEmpty()
+                ) {
+                    openRoom(last)
+                    return
+                }
+            }
             render(scrollTop = true)
+        }
+
+        /**
+         * Tab Grup ditampilkan lagi: posisi chat dipertahankan
+         * apa adanya, cukup segarkan + nyalakan lagi polling dan
+         * tombol Back. Polling mati saat tab lain aktif supaya
+         * tidak membakar baterai/kuota di belakang layar.
+         */
+        fun onTabShown() {
+            activeRoomPage = this
+            backCallback?.isEnabled = true
+            val room = currentRoom()
+            if (room != null) {
+                pollHandler.removeCallbacks(pollRunnable)
+                pollHandler.postDelayed(pollRunnable, 4000L)
+                if (!busy && !loading) {
+                    refreshDetail(room, silent = true, initial = false)
+                }
+            }
+        }
+
+        fun onTabHidden() {
+            backCallback?.isEnabled = false
+            pollHandler.removeCallbacks(pollRunnable)
         }
 
         /**
@@ -4239,6 +4799,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         private fun closePage() {
+            if (embedded) {
+                // Mode tab: "tutup" = pindah tab, halaman dan
+                // posisi chat tetap hidup untuk kunjungan berikut.
+                showTab(DeckTab.DRAMA)
+                return
+            }
             captureDrafts()
             invalidateRefresh()
             // Encrypted rooms only: the legacy plaintext "invite"
@@ -4256,10 +4822,16 @@ class MainActivity : AppCompatActivity() {
         // ---------------- list screen ----------------
 
         private fun renderList() {
-            content.addView(fullButton(s("← Kembali", "← Back")) {
-                closePage()
-            })
-            content.addView(pageTitle("Room & broadcast"))
+            if (!embedded) {
+                content.addView(fullButton(s("← Kembali", "← Back")) {
+                    closePage()
+                })
+            }
+            content.addView(
+                pageTitle(
+                    s("👥 Ruang Grup Tim", "👥 Team Group Room")
+                )
+            )
             content.addView(
                 wrapLabel(
                     s(
@@ -4284,7 +4856,11 @@ class MainActivity : AppCompatActivity() {
                 renderSetupSection(step = 0)
             }
             renderBroadcastSection()
-            content.addView(fullButton(s("Tutup", "Close")) { closePage() })
+            if (!embedded) {
+                content.addView(
+                    fullButton(s("Tutup", "Close")) { closePage() }
+                )
+            }
         }
 
         private fun renderRoomsSection() {
@@ -15413,7 +15989,9 @@ class MainActivity : AppCompatActivity() {
         // An open Room & broadcast page lives on the old root
         // frame: move it to the new one instead of orphaning it
         // (invisible page, live poll/Back, duplicate page on top).
-        rootFrame?.let { activeRoomPage?.reattachTo(it) }
+        if (activeRoomPage !== embeddedRoomPage) {
+            rootFrame?.let { activeRoomPage?.reattachTo(it) }
+        }
         renderAccounts()
         activeAccountId?.let { showAccount(it, loadHome = false) }
         renderState()
