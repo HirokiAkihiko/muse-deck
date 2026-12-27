@@ -1524,6 +1524,17 @@ function rand(n = 24) {
   return [...a].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+// Backup import (main.ts) seeds localStorage AFTER initRoomchat
+// has loaded its in-memory store. Without a reload, the Room page
+// keeps rendering the empty pre-import store and the next
+// persist() overwrites the seeded config — the imported room
+// "disappears". main.ts calls reloadRoomchatFromStorage() right
+// after seeding so memory, UI and storage agree again.
+let reloadRoomchatImpl: (() => { rooms: number; supabase: boolean }) | null = null;
+export function reloadRoomchatFromStorage(): { rooms: number; supabase: boolean } {
+  return reloadRoomchatImpl?.() ?? { rooms: 0, supabase: false };
+}
+
 export function initRoomchat(getAccounts: () => Array<{ id: string; name: string; sleeping: boolean; active?: boolean }>, toast: (m: string) => void) {
   const store = loadStore();
   let members: MemberInfo[] = [];
@@ -4880,6 +4891,21 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     renderFindBar();
     if (attachments.length) renderAttachments();
   }).observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
+
+  reloadRoomchatImpl = () => {
+    const fresh = loadStore();
+    store.url = fresh.url; store.anon = fresh.anon;
+    store.rooms = fresh.rooms; store.active = fresh.active;
+    store.lastName = fresh.lastName;
+    connState = store.url && store.anon ? "saved" : "off";
+    fillSupabaseFields();
+    ($("room-setup") as HTMLDetailsElement).open = !(store.url && store.anon);
+    saveStatus(store.url && store.anon ? t("roomSaved") : t("roomNotSet"));
+    resetRoomView();
+    renderAll();
+    if (active()) void poll(true);
+    return { rooms: store.rooms.length, supabase: !!(store.url && store.anon) };
+  };
 
   persist(); // write back the migrated store shape once
   resetRoomView();

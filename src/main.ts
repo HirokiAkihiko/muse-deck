@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { PROVIDERS, providerById } from "./providers";
 import { applyStaticI18n, setUiLanguage, t, uiLanguage, type UiLanguage } from "./i18n";
-import { copyTextToClipboard, initRoomchat } from "./roomchat";
+import { copyTextToClipboard, initRoomchat, reloadRoomchatFromStorage } from "./roomchat";
 import { androidRoomsToDesktop, desktopRoomsToAndroid } from "./timdrama-backup-rooms";
 import { renderDramaPage, toAndroidPrefs, fromAndroidPrefs, saveDramaState, loadDramaState, type DramaPageHandle } from "./drama";
 import "./drama.css";
@@ -766,10 +766,28 @@ function dramaBackupDialog(importing: boolean) {
         if (res.roomchat && typeof res.roomchat === "object") {
           seedRoomchatFromBackup(res.roomchat as Record<string, unknown>);
         }
+        // The Room page loaded its store at startup; reload it
+        // from the seeded localStorage or it renders the empty
+        // pre-import config and persist() clobbers the import.
+        const roomCheck = reloadRoomchatFromStorage();
+        // Read back what actually persisted (counts only, no
+        // secrets) so a silent partial import is visible.
+        let rolesAssigned = 0;
+        try {
+          rolesAssigned = Object.keys(
+            loadDramaState().roleAssignments ?? {}).length;
+        } catch { /* keep 0 */ }
+        if (!roomCheck.supabase || roomCheck.rooms === 0) {
+          toast(`⚠ Backup terimpor (${res.accounts ?? 0} akun) tapi room/Supabase kosong di file backup — ekspor ulang dari HP sesudah room Drama terbuka, lalu impor lagi.`);
+        }
         const applied = Array.isArray(res.cookiesApplied) ? res.cookiesApplied : [];
         const stored = Array.isArray(res.cookiesStored) ? res.cookiesStored : [];
         const failed = Array.isArray(res.cookiesFailed) ? res.cookiesFailed : [];
-        toast(`✅ Backup dipulihkan: ${res.accounts ?? 0} akun, ${res.rooms ?? 0} room. Cookie sesi: ${applied.length} langsung aktif, ${stored.length} tersimpan (aktif saat akun dibuka)${failed.length ? `, ${failed.length} gagal (${failed.join(", ")})` : ""}.`);
+        toast(`✅ Backup dipulihkan & terverifikasi: ${res.accounts ?? 0} akun, ${roomCheck.rooms} room, Supabase ${roomCheck.supabase ? "terisi" : "KOSONG"}, ${rolesAssigned} peran ditugaskan. Cookie sesi: ${applied.length} langsung aktif, ${stored.length} tersimpan (aktif saat akun dibuka)${failed.length ? `, ${failed.length} gagal (${failed.join(", ")})` : ""}.`);
+        // Accounts were replaced in Rust state; pull a fresh
+        // snapshot so Drama/Room seating lists show imported
+        // accounts, not the pre-import "Account 1".
+        try { render(await invoke<Snapshot>("get_snapshot")); } catch { /* state-changed will catch up */ }
         dramaHandle?.refresh();
       } else {
         const res = await invoke<Record<string, unknown>>(
