@@ -6136,8 +6136,8 @@ async fn import_timdrama_backup(
             store.state.ui_language = Some(lang.clone());
         }
         store.state.sanitize_organize();
-        let account_ids: std::collections::HashSet<&str> =
-            store.state.accounts.iter().map(|a| a.id.as_str()).collect();
+        let account_ids: std::collections::HashSet<String> =
+            store.state.accounts.iter().map(|a| a.id.clone()).collect();
         store
             .state
             .media_permissions
@@ -6357,10 +6357,11 @@ async fn export_timdrama_backup(
         match account_cookies.iter_mut().find(|(id, _)| *id == account_id) {
             Some((_, stored)) => {
                 for fresh in live {
-                    match stored.iter_mut().find(|c| {
+                    let pos = stored.iter().position(|c| {
                         c.name == fresh.name && c.domain == fresh.domain && c.path == fresh.path
-                    }) {
-                        Some(existing) => *existing = fresh,
+                    });
+                    match pos {
+                        Some(i) => stored[i] = fresh,
                         None if stored.len() < 64 => stored.push(fresh),
                         None => {}
                     }
