@@ -398,6 +398,8 @@ class MainActivity : AppCompatActivity() {
     private var filesPage: ScrollView? = null
     private var privacyPage: ScrollView? = null
     private var settingsPage: ScrollView? = null
+    private var bottomNavView: LinearLayout? = null
+    private var keyboardVisible: Boolean = false
     private val navItems = mutableMapOf<DeckTab, FrameLayout>()
     private val navIcons = mutableMapOf<DeckTab, TextView>()
     private val navLabels = mutableMapOf<DeckTab, TextView>()
@@ -1593,7 +1595,8 @@ class MainActivity : AppCompatActivity() {
         // Tab Grup yang sudah hidup pindah ke wadah barunya;
         // posisi chat + polling tidak dibangun ulang.
         groupPage?.let { embeddedRoomPage?.reattachTo(it) }
-        shell.addView(buildBottomNav())
+        bottomNavView = buildBottomNav()
+        shell.addView(bottomNavView)
         val frame = FrameLayout(this).apply {
             setBackgroundColor(canvas)
             addView(
@@ -1605,9 +1608,27 @@ class MainActivity : AppCompatActivity() {
             )
         }
         rootFrame = frame
+        // Edge-to-edge (targetSdk 35): adjustResize tidak lagi
+        // mengecilkan window di Android 15+, jadi inset IME
+        // diterapkan manual di root. Tanpa ini keyboard menutup
+        // composer chat grup (dan kolom form lain di shell).
+        // Nav bawah disembunyikan selama keyboard naik supaya
+        // composer + chip mention nempel tepat di atas keyboard
+        // dan daftar pesan yang menyusut, bukan tertutup.
         ViewCompat.setOnApplyWindowInsetsListener(frame) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            v.setPadding(
+                bars.left, bars.top, bars.right,
+                imeAwareBottomPadding(bars.bottom, ime.bottom)
+            )
+            val shown = keyboardShown(ime.bottom)
+            if (shown != keyboardVisible) {
+                keyboardVisible = shown
+                bottomNavView?.visibility =
+                    if (shown) View.GONE else View.VISIBLE
+                if (shown) embeddedRoomPage?.onKeyboardShown()
+            }
             insets
         }
         setContentView(frame)
@@ -3664,6 +3685,16 @@ class MainActivity : AppCompatActivity() {
                     refreshDetail(room, silent = true, initial = false)
                 }
             }
+        }
+
+        /**
+         * Keyboard naik: area pesan menyusut karena inset IME,
+         * gulir ke pesan terakhir supaya konteks tidak hilang
+         * di balik composer.
+         */
+        fun onKeyboardShown() {
+            val scroll = chatScroll ?: return
+            scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
         }
 
         fun onTabHidden() {
