@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Muse Deck</string>
+    <string name="app_name">Tim Drama Muse</string>
     <string name="vpn_label">VPN</string>
     <!-- Hanya label halaman uji emulator (build debug). -->
     <string name="test_result">HASIL TES: %1$s</string>

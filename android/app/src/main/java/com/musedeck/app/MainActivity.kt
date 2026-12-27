@@ -386,9 +386,10 @@ class MainActivity : AppCompatActivity() {
     // menu sendiri, keluar dari daftar Akun (folder tetap di
     // Akun) — sama seperti halaman Project desktop.
     private enum class DeckTab {
-        CHAT, ACCOUNTS, PROJECTS, FILES, PRIVACY, SETTINGS
+        DRAMA, CHAT, ACCOUNTS, PROJECTS, FILES, PRIVACY, SETTINGS
     }
-    private var currentTab: DeckTab = DeckTab.CHAT
+    private var currentTab: DeckTab = DeckTab.DRAMA
+    private var dramaPage: DramaPage? = null
     private var chatPage: LinearLayout? = null
     private var accountsPage: LinearLayout? = null
     private var projectsPage: LinearLayout? = null
@@ -1563,15 +1564,16 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             )
         }
+        dramaPage = DramaPage(this, store, { showTab(DeckTab.CHAT) }, { showTab(DeckTab.ACCOUNTS) })
         chatPage = buildChatPage()
         accountsPage = buildHubSheet()
         projectsPage = buildProjectsPage()
         filesPage = buildFilesPage()
         privacyPage = buildPrivacyPage()
         settingsPage = buildSettingsPage()
-        for (page in listOf(
-            chatPage, accountsPage, projectsPage, filesPage,
-            privacyPage, settingsPage
+        for (page in listOf<View?>(
+            dramaPage?.root, chatPage, accountsPage, projectsPage,
+            filesPage, privacyPage, settingsPage
         )) {
             pages.addView(
                 page,
@@ -1619,6 +1621,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
         val items = listOf(
+            Triple(DeckTab.DRAMA, "🎬", s("Drama", "Drama")),
             Triple(DeckTab.CHAT, "💬", s("Chat", "Chat")),
             Triple(DeckTab.ACCOUNTS, "👥", s("Akun", "Accounts")),
             Triple(DeckTab.PROJECTS, "🗂", s("Project", "Projects")),
@@ -1705,6 +1708,8 @@ class MainActivity : AppCompatActivity() {
     /** Pindah tab: hanya visibilitas + segarkan isi tab tujuan. */
     private fun showTab(tab: DeckTab) {
         currentTab = tab
+        dramaPage?.root?.visibility =
+            if (tab == DeckTab.DRAMA) View.VISIBLE else View.GONE
         chatPage?.visibility =
             if (tab == DeckTab.CHAT) View.VISIBLE else View.GONE
         accountsPage?.visibility =
@@ -1743,6 +1748,9 @@ class MainActivity : AppCompatActivity() {
             navIcons[itemTab]?.alpha = if (selected) 1f else 0.65f
         }
         when (tab) {
+            DeckTab.DRAMA -> dramaPage?.refresh(
+                accounts, activeAccountId, statusText.text.toString()
+            )
             DeckTab.CHAT -> updateRouteChip()
             DeckTab.ACCOUNTS -> refreshHub()
             DeckTab.PROJECTS -> refreshProjects()

@@ -1,0 +1,767 @@
+package com.musedeck.app
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Tim Drama Short — fase 1 (prototipe lokal).
+ *
+ * Dashboard produksi drama short berkelanjutan di atas mesin
+ * multi-akun + VPN Muse Deck yang sudah ada. Semua data fase 1
+ * lokal di perangkat: penugasan peran, draft broadcast, setup
+ * Muse Talk, papan tugas episode, series bible, dan ledger
+ * kredit Flow. Token bot Telegram (kalau diisi) disimpan
+ * terenkripsi AES-GCM kunci Android Keystore lewat [Store],
+ * tidak pernah dikirim ke mana pun dari layar ini.
+ */
+class DramaPage(
+    private val context: Context,
+    private val store: Store,
+    private val onOpenChat: () -> Unit,
+    private val onOpenAccounts: () -> Unit
+) {
+    private val prefs =
+        context.getSharedPreferences("timdrama", Context.MODE_PRIVATE)
+
+    val root: ScrollView = ScrollView(context).apply {
+        setBackgroundColor(BG)
+        isFillViewport = true
+    }
+    private val content = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(16), dp(16), dp(28))
+    }
+
+    private var accounts: List<Account> = emptyList()
+    private var activeAccountId: String? = null
+    private var vpnStatus: String = ""
+
+    init {
+        root.addView(
+            content,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+    }
+
+    fun refresh(
+        accounts: List<Account>,
+        activeAccountId: String?,
+        vpnStatus: String
+    ) {
+        this.accounts = accounts
+        this.activeAccountId = activeAccountId
+        this.vpnStatus = vpnStatus
+        rebuild()
+    }
+
+    // ---------- data lokal ----------
+
+    private data class Role(
+        val key: String,
+        val title: String,
+        val desc: String,
+        val instruction: String
+    )
+
+    private val roles = listOf(
+        Role(
+            "manager", "Muse-1 · Manager",
+            "Koordinasi, rencana episode, quality control, konsistensi cerita.",
+            "Kamu Manager tim drama short. Bagi tugas ke Riset & Naskah, " +
+                "Produksi Video, Audio & Musik, dan Branding. Jaga " +
+                "konsistensi series bible, cek hasil tiap peran, dan " +
+                "laporkan status episode ke Director. Jangan upload " +
+                "tanpa approve Director."
+        ),
+        Role(
+            "naskah", "Muse-2 · Riset & Naskah",
+            "Series bible, tokoh tetap, alur musim, naskah + cliffhanger.",
+            "Kamu penulis drama short berkelanjutan. Tulis naskah " +
+                "episode 45-60 detik: hook 3 detik pertama, konflik " +
+                "naik, ending cliffhanger. Tokoh dan kostum harus sama " +
+                "dengan series bible. Sertakan prompt adegan per 15 detik."
+        ),
+        Role(
+            "video", "Muse-3 · Produksi Video",
+            "Generate adegan Flow/Omni 3-4 x 15 detik, konsistensi visual.",
+            "Kamu produser video drama short. Ubah naskah jadi prompt " +
+                "adegan Flow/Omni 15 detik portrait orang realistis. " +
+                "Wajah, kostum, dan lokasi tokoh harus konsisten antar " +
+                "adegan. Catat pemakaian kredit Flow per adegan (25 kredit)."
+        ),
+        Role(
+            "audio", "Muse-4 · Audio & Musik",
+            "Dialog/voice over, musik tegang, sound effect, mixing.",
+            "Kamu penata audio drama short. Siapkan dialog/voice over " +
+                "Bahasa Indonesia natural, musik latar tegang, dan sound " +
+                "effect per adegan. Audio harus bersih dan sinkron " +
+                "dengan potongan adegan 15 detik."
+        ),
+        Role(
+            "branding", "Muse-5 · Branding & Publikasi",
+            "Thumbnail, judul cliffhanger, deskripsi, SEO, jadwal upload.",
+            "Kamu branding & publikasi drama short. Buat judul " +
+                "cliffhanger, thumbnail yang terbaca di HP, deskripsi, " +
+                "tag, dan jadwal upload episode. Jangan upload sebelum " +
+                "Director approve."
+        )
+    )
+
+    private val stages = listOf(
+        "Brief", "Naskah", "Adegan", "Audio",
+        "Thumbnail", "QC", "Approve Director", "Upload"
+    )
+
+    private fun roleAssignments(): JSONObject = try {
+        JSONObject(prefs.getString("role_assignments", "{}") ?: "{}")
+    } catch (_: Exception) {
+        JSONObject()
+    }
+
+    private fun saveRoleAssignment(roleKey: String, accountId: String?) {
+        val obj = roleAssignments()
+        if (accountId == null) obj.remove(roleKey)
+        else obj.put(roleKey, accountId)
+        prefs.edit().putString("role_assignments", obj.toString()).apply()
+    }
+
+    private fun stageStates(): JSONObject = try {
+        JSONObject(prefs.getString("episode_stages", "{}") ?: "{}")
+    } catch (_: Exception) {
+        JSONObject()
+    }
+
+    // ---------- helper UI ----------
+
+    private fun dp(v: Int): Int =
+        (v * context.resources.displayMetrics.density).toInt()
+
+    private fun bg(color: Int, radius: Int = 16, stroke: Int? = null) =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radius).toFloat()
+            setColor(color)
+            if (stroke != null) setStroke(dp(1), stroke)
+        }
+
+    private fun text(
+        value: String,
+        size: Float = 14f,
+        bold: Boolean = false,
+        color: Int = INK
+    ) = TextView(context).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+        setLineSpacing(0f, 1.15f)
+    }
+
+    private fun card(): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        background = bg(CARD, 18, STROKE)
+        setPadding(dp(16), dp(14), dp(16), dp(14))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(14) }
+    }
+
+    private fun sectionTitle(value: String) =
+        text(value, 17f, bold = true, color = CYAN).apply {
+            setPadding(0, 0, 0, dp(8))
+        }
+
+    private fun button(value: String, primary: Boolean = false, onClick: () -> Unit) =
+        Button(context).apply {
+            text = value
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(if (primary) Color.WHITE else CYAN)
+            background = bg(if (primary) PURPLE else FILL, 12, STROKE)
+            minHeight = dp(48)
+            isSingleLine = false
+            maxLines = 2
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(8); bottomMargin = dp(8) }
+            setOnClickListener { onClick() }
+        }
+
+    private fun row(vararg views: View): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            for (v in views) addView(v)
+        }
+
+    private fun input(
+        hint: String,
+        value: String = "",
+        multiLine: Boolean = false,
+        password: Boolean = false,
+        number: Boolean = false
+    ) = EditText(context).apply {
+        this.hint = hint
+        setText(value)
+        setHintTextColor(MUTED)
+        setTextColor(INK)
+        textSize = 15f
+        background = bg(FILL, 12, STROKE)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        minHeight = dp(if (multiLine) 110 else 48)
+        inputType = when {
+            password ->
+                InputType.TYPE_CLASS_TEXT or
+                    InputType.TYPE_TEXT_VARIATION_PASSWORD
+            number -> InputType.TYPE_CLASS_NUMBER
+            multiLine ->
+                InputType.TYPE_CLASS_TEXT or
+                    InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            else -> InputType.TYPE_CLASS_TEXT
+        }
+        if (multiLine) {
+            gravity = Gravity.TOP or Gravity.START
+            maxLines = 12
+        }
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(10) }
+    }
+
+    private fun toast(value: String) =
+        Toast.makeText(context, value, Toast.LENGTH_SHORT).show()
+
+    private fun copy(label: String, value: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE)
+            as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, value))
+        toast("Disalin: $label")
+    }
+
+    private fun share(value: String) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, value)
+        }
+        context.startActivity(Intent.createChooser(intent, "Kirim broadcast"))
+    }
+
+    private fun nowLabel(): String =
+        SimpleDateFormat("d MMM HH:mm", Locale("id", "ID")).format(Date())
+
+    // ---------- bangun layar ----------
+
+    private fun rebuild() {
+        content.removeAllViews()
+        content.addView(headerCard())
+        content.addView(rolesCard())
+        content.addView(episodeCard())
+        content.addView(broadcastCard())
+        content.addView(talkCard())
+        content.addView(bibleCard())
+        content.addView(ledgerCard())
+    }
+
+    private fun headerCard(): View {
+        val c = card()
+        c.addView(text("🎬 TIM DRAMA SHORT", 22f, bold = true, color = Color.WHITE))
+        c.addView(
+            text(
+                "AI Agent + Muse + VPS · drama berkelanjutan",
+                13f, color = MUTED
+            )
+        )
+        val active = accounts.firstOrNull { it.id == activeAccountId }
+        c.addView(
+            text(
+                "\nRingkasan akun: ${accounts.size}/20 akun Muse" +
+                    (if (active != null) " · aktif: ${active.name}" else "") +
+                    (if (vpnStatus.isNotBlank()) "\nVPN: $vpnStatus" else ""),
+                14f
+            )
+        )
+        if (accounts.isNotEmpty()) {
+            c.addView(
+                text(
+                    accounts.joinToString(" · ") { it.name },
+                    13f, color = MUTED
+                )
+            )
+        }
+        c.addView(
+            row(
+                button("Buka Chat", primary = true) { onOpenChat() },
+                button("Kelola Akun") { onOpenAccounts() }
+            )
+        )
+        return c
+    }
+
+    private fun rolesCard(): View {
+        val c = card()
+        c.addView(sectionTitle("👑 Peran Tim (Preset)"))
+        c.addView(
+            text(
+                "Ketuk tombol akun untuk menugaskan akun Muse ke peran. " +
+                    "Instruksi peran bisa disalin ke chat akun tersebut.",
+                13f, color = MUTED
+            )
+        )
+        val assignments = roleAssignments()
+        for (role in roles) {
+            val assignedId = assignments.optString(role.key, "")
+            val assigned = accounts.firstOrNull { it.id == assignedId }
+            val box = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = bg(FILL, 14, STROKE)
+                setPadding(dp(12), dp(10), dp(12), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(10) }
+            }
+            box.addView(text(role.title, 15f, bold = true, color = Color.WHITE))
+            box.addView(text(role.desc, 13f, color = MUTED))
+            box.addView(
+                row(
+                    button(
+                        "Akun: ${assigned?.name ?: "belum ditugaskan"}"
+                    ) {
+                        if (accounts.isEmpty()) {
+                            toast("Tambahkan akun Muse dulu di tab Akun.")
+                            onOpenAccounts()
+                        } else {
+                            val idx = accounts.indexOfFirst { it.id == assignedId }
+                            val next = if (idx + 1 < accounts.size) {
+                                accounts[idx + 1].id
+                            } else {
+                                null
+                            }
+                            saveRoleAssignment(role.key, next)
+                            rebuild()
+                        }
+                    },
+                    button("Salin Instruksi") {
+                        copy("Instruksi ${role.title}", role.instruction)
+                    }
+                )
+            )
+            c.addView(box)
+        }
+        return c
+    }
+
+    private fun episodeCard(): View {
+        val c = card()
+        c.addView(sectionTitle("📋 Papan Tugas Episode"))
+        val titleInput = input(
+            "Judul episode, mis. Episode 1 — Surat Terakhir",
+            prefs.getString("episode_title", "") ?: ""
+        )
+        c.addView(titleInput)
+        val states = stageStates()
+        val done = stages.count { states.optInt(it, 0) == 2 }
+        c.addView(
+            text(
+                "Progres: $done/${stages.size} tahap selesai" +
+                    if (stages.isNotEmpty()) {
+                        " (${done * 100 / stages.size}%)"
+                    } else {
+                        ""
+                    },
+                14f, bold = true, color = CYAN
+            )
+        )
+        for (stage in stages) {
+            val state = states.optInt(stage, 0)
+            val label = when (state) {
+                1 -> "⏳ Proses"
+                2 -> "✅ Selesai"
+                else -> "⬜ Belum"
+            }
+            val stageText = text(stage, 15f, bold = true).apply {
+                layoutParams = LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            c.addView(
+                row(
+                    stageText,
+                    button(label) {
+                        val next = (state + 1) % 3
+                        val obj = stageStates()
+                        obj.put(stage, next)
+                        prefs.edit()
+                            .putString("episode_title", titleInput.text.toString())
+                            .putString("episode_stages", obj.toString())
+                            .apply()
+                        rebuild()
+                    }
+                )
+            )
+        }
+        c.addView(
+            row(
+                button("Simpan Judul", primary = true) {
+                    prefs.edit()
+                        .putString("episode_title", titleInput.text.toString())
+                        .apply()
+                    toast("Judul episode tersimpan.")
+                },
+                button("Episode Baru (Reset Tahap)") {
+                    prefs.edit()
+                        .putString("episode_title", "")
+                        .putString("episode_stages", "{}")
+                        .apply()
+                    rebuild()
+                }
+            )
+        )
+        return c
+    }
+
+    private fun broadcastCard(): View {
+        val c = card()
+        c.addView(sectionTitle("📣 Broadcast ke Tim"))
+        val target = prefs.getString("broadcast_target", "Semua peran")
+            ?: "Semua peran"
+        val targets = listOf("Semua peran") + roles.map { it.title }
+        c.addView(
+            button("Target: $target") {
+                val idx = targets.indexOf(target)
+                val next = targets[(idx + 1) % targets.size]
+                prefs.edit().putString("broadcast_target", next).apply()
+                rebuild()
+            }
+        )
+        val input = input(
+            "Tulis brief / perintah untuk tim…",
+            prefs.getString("broadcast_draft", "") ?: "",
+            multiLine = true
+        )
+        c.addView(input)
+        fun fullText(): String =
+            "[Broadcast Tim Drama → $target]\n${input.text.toString().trim()}"
+        c.addView(
+            row(
+                button("Simpan Draft") {
+                    prefs.edit()
+                        .putString("broadcast_draft", input.text.toString())
+                        .apply()
+                    toast("Draft broadcast tersimpan lokal.")
+                },
+                button("Salin", primary = true) {
+                    if (input.text.isBlank()) toast("Broadcast masih kosong.")
+                    else copy("Broadcast Tim Drama", fullText())
+                },
+                button("Bagikan") {
+                    if (input.text.isBlank()) toast("Broadcast masih kosong.")
+                    else share(fullText())
+                }
+            )
+        )
+        val history = prefs.getString("broadcast_history", "") ?: ""
+        if (history.isNotBlank()) {
+            c.addView(text("Riwayat broadcast lokal:\n$history", 12f, color = MUTED))
+        }
+        c.addView(
+            button("Catat ke Riwayat") {
+                if (input.text.isBlank()) {
+                    toast("Broadcast masih kosong.")
+                } else {
+                    val entry = "• ${nowLabel()} → $target: " +
+                        input.text.toString().trim().take(120)
+                    val joined = (entry + "\n" + history).trim()
+                        .lines().take(10).joinToString("\n")
+                    prefs.edit().putString("broadcast_history", joined).apply()
+                    rebuild()
+                }
+            }
+        )
+        return c
+    }
+
+    private fun talkCard(): View {
+        val c = card()
+        c.addView(sectionTitle("💬 Muse Talk — Setup Ruang Tim"))
+        c.addView(
+            text(
+                "Ruang rapat tim jalan di server milikmu sendiri. " +
+                    "Fase 1: setup + validasi lokal, belum mengirim apa pun.",
+                13f, color = MUTED
+            )
+        )
+        val type = prefs.getString("talk_type", "Telegram") ?: "Telegram"
+        c.addView(
+            row(
+                *listOf("Supabase", "Cloudflare", "Telegram").map { option ->
+                    button(
+                        if (option == type) "● $option" else option,
+                        primary = option == type
+                    ) {
+                        prefs.edit().putString("talk_type", option).apply()
+                        rebuild()
+                    } as View
+                }.toTypedArray()
+            )
+        )
+        val nameInput = input(
+            "Nama kamu / nama ruang tim",
+            prefs.getString("talk_name", "") ?: ""
+        )
+        c.addView(nameInput)
+        val serverInput = input(
+            when (type) {
+                "Supabase" -> "URL Supabase, mis. https://xxxx.supabase.co"
+                "Cloudflare" -> "URL Worker, mis. https://ruang.domain.workers.dev"
+                else -> "Chat ID grup Telegram (opsional)"
+            },
+            prefs.getString("talk_server", "") ?: ""
+        )
+        c.addView(serverInput)
+        var tokenInput: EditText? = null
+        if (type == "Telegram") {
+            val saved = prefs.getString("talk_token_enc", "") ?: ""
+            tokenInput = input(
+                if (saved.isNotBlank()) {
+                    "Token bot tersimpan terenkripsi — isi untuk mengganti"
+                } else {
+                    "Token bot dari BotFather"
+                },
+                password = true
+            )
+            c.addView(tokenInput)
+            c.addView(
+                text(
+                    "Bot harus admin grup dengan izin pin, privacy mode " +
+                        "dimatikan di BotFather (/setprivacy). Token disimpan " +
+                        "terenkripsi di HP ini saja.",
+                    12f, color = MUTED
+                )
+            )
+        }
+        val status = prefs.getString("talk_status", "") ?: ""
+        if (status.isNotBlank()) {
+            c.addView(text(status, 13f, color = CYAN))
+        }
+        c.addView(
+            button("Validasi & Simpan Setup", primary = true) {
+                val name = nameInput.text.toString().trim()
+                val server = serverInput.text.toString().trim()
+                val token = tokenInput?.text?.toString()?.trim() ?: ""
+                val error = validateTalk(type, name, server, token)
+                if (error != null) {
+                    toast(error)
+                } else {
+                    val edit = prefs.edit()
+                        .putString("talk_type", type)
+                        .putString("talk_name", name)
+                        .putString("talk_server", server)
+                    if (type == "Telegram" && token.isNotBlank()) {
+                        try {
+                            edit.putString(
+                                "talk_token_enc", store.encryptSecret(token)
+                            )
+                        } catch (e: Exception) {
+                            toast("Token gagal dienkripsi: ${e.message}")
+                            return@button
+                        }
+                    }
+                    edit.putString(
+                        "talk_status",
+                        "✅ Setup $type tersimpan lokal ${nowLabel()}. " +
+                            "Koneksi live menyusul fase 2."
+                    ).apply()
+                    toast("Setup Muse Talk tersimpan.")
+                    rebuild()
+                }
+            }
+        )
+        return c
+    }
+
+    private fun validateTalk(
+        type: String,
+        name: String,
+        server: String,
+        token: String
+    ): String? {
+        if (name.isBlank()) return "Isi nama kamu / nama ruang tim dulu."
+        return when (type) {
+            "Supabase", "Cloudflare" ->
+                if (!server.startsWith("https://") || !server.contains(".")) {
+                    "URL server harus diawali https:// dan valid."
+                } else {
+                    null
+                }
+            else -> {
+                val saved = prefs.getString("talk_token_enc", "") ?: ""
+                when {
+                    token.isBlank() && saved.isBlank() ->
+                        "Isi token bot dari BotFather dulu."
+                    token.isNotBlank() &&
+                        !Regex("^\\d+:[A-Za-z0-9_-]{30,}$").matches(token) ->
+                        "Format token bot tidak valid (angka:huruf panjang)."
+                    server.isNotBlank() &&
+                        !Regex("^-?\\d+$").matches(server) ->
+                        "Chat ID grup harus berupa angka."
+                    else -> null
+                }
+            }
+        }
+    }
+
+    private fun bibleCard(): View {
+        val c = card()
+        c.addView(sectionTitle("📖 Series Bible"))
+        c.addView(
+            text(
+                "Tokoh tetap, kostum, hubungan, konflik besar, dan " +
+                    "cliffhanger terakhir. Ini pegangan semua peran.",
+                13f, color = MUTED
+            )
+        )
+        val input = input(
+            "Tulis series bible di sini…",
+            prefs.getString("series_bible", "") ?: "",
+            multiLine = true
+        )
+        input.minHeight = dp(180)
+        c.addView(input)
+        c.addView(
+            row(
+                button("Simpan Bible", primary = true) {
+                    prefs.edit()
+                        .putString("series_bible", input.text.toString())
+                        .apply()
+                    toast("Series bible tersimpan lokal.")
+                },
+                button("Isi Template") {
+                    if (input.text.isNotBlank()) {
+                        toast("Bible sudah ada isi, tidak ditimpa.")
+                    } else {
+                        input.setText(BIBLE_TEMPLATE)
+                    }
+                },
+                button("Salin") {
+                    if (input.text.isBlank()) toast("Series bible masih kosong.")
+                    else copy("Series Bible", input.text.toString())
+                }
+            )
+        )
+        return c
+    }
+
+    private fun ledgerCard(): View {
+        val c = card()
+        c.addView(sectionTitle("🎞 Ledger Kredit Flow"))
+        val balance = prefs.getInt("flow_balance", 937)
+        c.addView(
+            text(
+                "Saldo tercatat: $balance kredit\n" +
+                    "1 adegan 15 dtk = 25 kredit · episode 3 adegan = 75 · " +
+                    "4 adegan = 100",
+                15f, bold = true, color = Color.WHITE
+            )
+        )
+        val balanceInput = input(
+            "Atur saldo manual, mis. 937",
+            number = true
+        )
+        c.addView(balanceInput)
+        fun spend(amount: Int, note: String) {
+            if (balance < amount) {
+                toast("Saldo tercatat tidak cukup untuk $amount kredit.")
+                return
+            }
+            val entry = "• ${nowLabel()} −$amount ($note) → ${balance - amount}"
+            val history = prefs.getString("flow_history", "") ?: ""
+            val joined = (entry + "\n" + history).trim()
+                .lines().take(12).joinToString("\n")
+            prefs.edit()
+                .putInt("flow_balance", balance - amount)
+                .putString("flow_history", joined)
+                .apply()
+            rebuild()
+        }
+        c.addView(
+            row(
+                button("Pakai 25 (1 adegan)") { spend(25, "1 adegan") },
+                button("Pakai 75 (episode)") { spend(75, "episode 3 adegan") }
+            )
+        )
+        c.addView(
+            row(
+                button("Simpan Saldo Manual", primary = true) {
+                    val value = balanceInput.text.toString().toIntOrNull()
+                    if (value == null || value < 0) {
+                        toast("Isi saldo berupa angka 0 atau lebih.")
+                    } else {
+                        prefs.edit().putInt("flow_balance", value).apply()
+                        rebuild()
+                    }
+                },
+                button("Reset Riwayat") {
+                    prefs.edit().remove("flow_history").apply()
+                    rebuild()
+                }
+            )
+        )
+        val history = prefs.getString("flow_history", "") ?: ""
+        if (history.isNotBlank()) {
+            c.addView(text("Riwayat pemakaian:\n$history", 12f, color = MUTED))
+        }
+        return c
+    }
+
+    companion object {
+        private val BG = Color.parseColor("#0b1026")
+        private val CARD = Color.parseColor("#171d3d")
+        private val FILL = Color.parseColor("#232a52")
+        private val STROKE = Color.parseColor("#7d2ae8")
+        private val PURPLE = Color.parseColor("#7d2ae8")
+        private val CYAN = Color.parseColor("#38e1ff")
+        private val INK = Color.parseColor("#f5f7ff")
+        private val MUTED = Color.parseColor("#aab3d6")
+
+        private const val BIBLE_TEMPLATE =
+            "JUDUL SERIES:\n" +
+                "GENRE:\n" +
+                "PREMIS:\n\n" +
+                "TOKOH TETAP:\n" +
+                "1. Nama — umur, wajah, kostum khas, sifat, gaya bicara\n" +
+                "2. Nama — umur, wajah, kostum khas, sifat, gaya bicara\n\n" +
+                "HUBUNGAN ANTAR TOKOH:\n" +
+                "KONFLIK BESAR MUSIM INI:\n" +
+                "LOKASI UTAMA:\n" +
+                "ATURAN CERITA (yang tidak boleh berubah):\n\n" +
+                "EPISODE TERAKHIR:\n" +
+                "CLIFFHANGER TERAKHIR:\n" +
+                "EPISODE BERIKUTNYA HARUS MENJAWAB:"
+    }
+}
