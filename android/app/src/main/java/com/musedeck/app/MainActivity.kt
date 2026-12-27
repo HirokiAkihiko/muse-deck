@@ -6248,7 +6248,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 stageRow.addView(
                     Button(this@MainActivity).apply {
-                        text = "$mark $stage"
+                        text = s(
+                            "$mark $stage", "$mark $stage"
+                        )
                         isAllCaps = false
                         textSize = 12f
                         setTextColor(
