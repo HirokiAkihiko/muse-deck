@@ -119,4 +119,26 @@ class DramaProgressTest {
         assertTrue(pendingWorkFromJson("bukan json").isEmpty())
         assertTrue(pendingWorkFromJson("{\"x\":{}}").isEmpty())
     }
+
+    @Test
+    fun `jalankan tim calls manager and every role`() {
+        val text = jalankanTimText()
+        assertTrue(text.startsWith("@Manager jalankan tim"))
+        for (s in listOf("@Naskah", "@Produksi", "@Audio",
+            "@Branding", "@Channel")) {
+            assertTrue(text.contains(s))
+        }
+        assertTrue(text.contains("Jangan menunggu @all"))
+    }
+
+    @Test
+    fun `ping only after ten silent minutes`() {
+        val now = 1_000_000_000L
+        assertTrue(pingRoleText("Channel").startsWith("@Channel ping"))
+        assertTrue(shouldPingRole(now - ROLE_LATE_AFTER_MS, null, now))
+        assertTrue(!shouldPingRole(now - 60_000, null, now))
+        assertTrue(!shouldPingRole(
+            now - ROLE_LATE_AFTER_MS, now - 60_000, now))
+        assertTrue(!shouldPingRole(null, null, now))
+    }
 }

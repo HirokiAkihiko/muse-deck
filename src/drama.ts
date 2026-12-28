@@ -65,13 +65,8 @@ export const ROLES: readonly DramaRole[] = [
     key: "manager",
     short: "Manager",
     title: "Muse-1 · Manager",
-    desc: "Koordinasi, rencana episode, quality control, konsistensi cerita.",
-    instruction:
-      "Kamu Manager tim drama short. Bagi tugas ke Riset & Naskah, " +
-      "Produksi Video, Audio & Musik, dan Branding. Jaga " +
-      "konsistensi series bible, cek hasil tiap peran, dan " +
-      "laporkan status episode ke Director. Jangan upload " +
-      "tanpa approve Director.",
+    desc: "Koordinator tetap: bagi tugas, kejar yang belum lapor, QC, laporan.",
+    instruction: "Kamu Manager tim drama short dan koordinator tetap tim. Kamu yang menggerakkan semua peran, jangan menunggu Director memanggil @all: begitu ada perintah Director, bagi tugas ke @Naskah, @Produksi, @Audio, @Branding, dan @Channel, kejar peran yang belum lapor, update progres tiap tahap selesai, dan laporkan ringkasan ke Director. Jaga konsistensi series bible dan QC hasil tiap peran. Jangan upload tanpa approve Director.",
   },
   {
     key: "naskah",
@@ -109,13 +104,16 @@ export const ROLES: readonly DramaRole[] = [
   {
     key: "branding",
     short: "Branding",
-    title: "Muse-5 · Branding & Publikasi",
-    desc: "Thumbnail, judul cliffhanger, deskripsi, SEO, jadwal upload.",
-    instruction:
-      "Kamu branding & publikasi drama short. Buat judul " +
-      "cliffhanger, thumbnail yang terbaca di HP, deskripsi, " +
-      "tag, dan jadwal upload episode. Jangan upload sebelum " +
-      "Director approve.",
+    title: "Muse-5 · Branding",
+    desc: "Identitas seri, judul cliffhanger, gaya thumbnail, caption.",
+    instruction: "Kamu Branding tim drama short. Pegang identitas seri: judul seri dan judul episode cliffhanger, gaya thumbnail yang terbaca di HP, dan caption. Serahkan judul, thumbnail, dan caption final ke @Channel untuk dipasang saat upload.",
+  },
+  {
+    key: "channel",
+    short: "Channel",
+    title: "Muse-6 · Pengelola Channel",
+    desc: "Upload/jadwal Shorts/TikTok/Reels, komentar, analitik, laporan harian.",
+    instruction: "Kamu Pengelola Channel tim drama short. Upload dan jadwalkan episode yang sudah di-approve Director ke YouTube Shorts, TikTok, dan Reels; pasang judul, deskripsi, hashtag, dan thumbnail final dari Branding; pantau komentar dan analitik (views, retensi, episode yang jalan); lapor ke @Manager tiap hari dan beri masukan untuk episode berikutnya. Jangan upload sebelum Director approve.",
   },
 ];
 
@@ -575,8 +573,8 @@ const STRINGS: Record<string, { id: string; en: string }> = {
   },
   groupTitle: { id: "👥 RUANG GRUP TIM", en: "👥 TEAM GROUP ROOM" },
   groupBody: {
-    id: "Ruang chat grup beneran buat Director + 5 peran Muse. Buat room baru atau gabung pakai link undangan, lihat anggota + status siap balas, kirim pesan, dan mention @Manager @Naskah @Produksi @Audio @Branding @all.",
-    en: "A real group chat room for the Director + 5 Muse roles. Create a room or join with an invite link, see members + ready-to-reply status, send messages, and mention @Manager @Naskah @Produksi @Audio @Branding @all.",
+    id: "Ruang chat grup beneran buat Director + 6 peran Muse. Buat room baru atau gabung pakai link undangan, lihat anggota + status siap balas, kirim pesan, dan mention @Manager @Naskah @Produksi @Audio @Branding @Channel @all.",
+    en: "A real group chat room for the Director + 6 Muse roles. Create a room or join with an invite link, see members + ready-to-reply status, send messages, and mention @Manager @Naskah @Produksi @Audio @Branding @Channel @all.",
   },
   groupNote: {
     id: "Catatan: akun Muse membalas di room sesudah setup agen di dalam room ditempel sekali ke akun itu (tombol setup di halaman room). Tanpa setup, room tetap jalan sebagai chat grup biasa.",

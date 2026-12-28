@@ -92,12 +92,8 @@ class DramaPage(
     private val roles = listOf(
         Role(
             "manager", "Manager", "Muse-1 · Manager",
-            "Koordinasi, rencana episode, quality control, konsistensi cerita.",
-            "Kamu Manager tim drama short. Bagi tugas ke Riset & Naskah, " +
-                "Produksi Video, Audio & Musik, dan Branding. Jaga " +
-                "konsistensi series bible, cek hasil tiap peran, dan " +
-                "laporkan status episode ke Director. Jangan upload " +
-                "tanpa approve Director."
+            "Koordinator tetap: bagi tugas, kejar yang belum lapor, QC, laporan.",
+            "Kamu Manager tim drama short dan koordinator tetap tim. Kamu yang menggerakkan semua peran, jangan menunggu Director memanggil @all: begitu ada perintah Director, bagi tugas ke @Naskah, @Produksi, @Audio, @Branding, dan @Channel, kejar peran yang belum lapor, update progres tiap tahap selesai, dan laporkan ringkasan ke Director. Jaga konsistensi series bible dan QC hasil tiap peran. Jangan upload tanpa approve Director."
         ),
         Role(
             "naskah", "Naskah", "Muse-2 · Riset & Naskah",
@@ -124,12 +120,14 @@ class DramaPage(
                 "dengan potongan adegan 15 detik."
         ),
         Role(
-            "branding", "Branding", "Muse-5 · Branding & Publikasi",
-            "Thumbnail, judul cliffhanger, deskripsi, SEO, jadwal upload.",
-            "Kamu branding & publikasi drama short. Buat judul " +
-                "cliffhanger, thumbnail yang terbaca di HP, deskripsi, " +
-                "tag, dan jadwal upload episode. Jangan upload sebelum " +
-                "Director approve."
+            "branding", "Branding", "Muse-5 · Branding",
+            "Identitas seri, judul cliffhanger, gaya thumbnail, caption.",
+            "Kamu Branding tim drama short. Pegang identitas seri: judul seri dan judul episode cliffhanger, gaya thumbnail yang terbaca di HP, dan caption. Serahkan judul, thumbnail, dan caption final ke @Channel untuk dipasang saat upload."
+        ),
+        Role(
+            "channel", "Channel", "Muse-6 · Pengelola Channel",
+            "Upload/jadwal Shorts/TikTok/Reels, komentar, analitik, laporan harian.",
+            "Kamu Pengelola Channel tim drama short. Upload dan jadwalkan episode yang sudah di-approve Director ke YouTube Shorts, TikTok, dan Reels; pasang judul, deskripsi, hashtag, dan thumbnail final dari Branding; pantau komentar dan analitik (views, retensi, episode yang jalan); lapor ke @Manager tiap hari dan beri masukan untuk episode berikutnya. Jangan upload sebelum Director approve."
         )
     )
 
@@ -424,10 +422,10 @@ class DramaPage(
         val c = card()
         c.addView(sectionTitle("👥 RUANG GRUP TIM"))
         c.addView(text(
-            "Ruang chat grup beneran buat Director + 5 peran Muse. " +
+            "Ruang chat grup beneran buat Director + 6 peran Muse. " +
             "Buat room baru atau gabung pakai link undangan, lihat " +
             "anggota + status siap balas, kirim pesan, dan mention " +
-            "@Manager @Naskah @Produksi @Audio @Branding @all.",
+            "@Manager @Naskah @Produksi @Audio @Branding @Channel @all.",
             14f
         ))
         val assigned = roleAssignments()

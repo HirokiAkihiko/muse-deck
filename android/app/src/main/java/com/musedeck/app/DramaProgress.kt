@@ -155,3 +155,24 @@ fun pendingWorkFromJson(raw: String?): MutableMap<String, PendingWork> {
 /** Kunci pending per room+peran, mis. "drama-abc|Manager". */
 fun pendingWorkKey(roomSlug: String, roleShort: String): String =
     "$roomSlug|$roleShort"
+
+/** Perintah koordinator tombol Jalankan Tim (drama11). */
+fun jalankanTimText(): String =
+    "@Manager jalankan tim sekarang. Kamu koordinator tetap: " +
+        "bagi tugas ke @Naskah, @Produksi, @Audio, @Branding, " +
+        "dan @Channel, kejar peran yang belum lapor, update " +
+        "progres di room tiap tahap selesai, lalu lapor " +
+        "ringkasannya ke Director. Jangan menunggu @all."
+
+/** Ping ulang peran yang ditag tapi diam >= 10 menit. */
+fun pingRoleText(short: String): String =
+    "@$short ping — panggilan sebelumnya belum dibalas. " +
+        "Tolong lapor statusmu sekarang: sedang mengerjakan " +
+        "apa, kendalanya apa, dan kapan selesai."
+
+/** Peran layak di-ping ulang: pending dan sudah lewat ambang. */
+fun shouldPingRole(
+    pendingSinceMs: Long?, lastReplyMs: Long?, nowMs: Long
+): Boolean = roleWorkStatus(
+    pendingSinceMs, lastReplyMs, null, true, nowMs
+) == RoleWork.LATE

@@ -20,5 +20,5 @@
     "fetch:engines": "node scripts/fetch-wireproxy.mjs && node scripts/fetch-xray.mjs"
   },
   "type": "module",
-  "version": "0.5.11"
+  "version": "0.5.12"
 }

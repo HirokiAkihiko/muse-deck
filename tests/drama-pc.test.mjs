@@ -49,7 +49,8 @@ assert.deepEqual(
     ["naskah", "Naskah", "Muse-2 · Riset & Naskah"],
     ["video", "Produksi", "Muse-3 · Produksi Video"],
     ["audio", "Audio", "Muse-4 · Audio & Musik"],
-    ["branding", "Branding", "Muse-5 · Branding & Publikasi"],
+    ["branding", "Branding", "Muse-5 · Branding"],
+    ["channel", "Channel", "Muse-6 · Pengelola Channel"],
   ],
 );
 for (const role of drama.ROLES) {

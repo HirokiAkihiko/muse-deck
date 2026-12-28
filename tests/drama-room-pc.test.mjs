@@ -33,10 +33,10 @@ const rc = await import(pathToFileURL(join(dir, "roomchat.mjs")).href);
 
 // ---- mention chips / parsing -----------------------------------
 assert.deepEqual([...rc.DRAMA_MENTIONS],
-  ["@Manager", "@Naskah", "@Produksi", "@Audio", "@Branding", "@all"]);
+  ["@Manager", "@Naskah", "@Produksi", "@Audio", "@Branding", "@Channel", "@all"]);
 assert.deepEqual(rc.DRAMA_ROLES.map((r) => [r.key, r.short]), [
   ["manager", "Manager"], ["naskah", "Naskah"], ["video", "Produksi"],
-  ["audio", "Audio"], ["branding", "Branding"],
+  ["audio", "Audio"], ["branding", "Branding"], ["channel", "Channel"],
 ]);
 assert.equal(rc.insertMention("", "@Manager"), "@Manager ");
 assert.equal(rc.insertMention("gas", "@Naskah"), "gas @Naskah ");
@@ -44,7 +44,7 @@ assert.equal(rc.insertMention("gas ", "@all"), "gas @all ");
 assert.deepEqual(rc.mentionedDramaRoles("@Manager gas @audio"),
   ["Manager", "Audio"]);
 assert.deepEqual(rc.mentionedDramaRoles("@all gas"),
-  ["Manager", "Naskah", "Produksi", "Audio", "Branding"]);
+  ["Manager", "Naskah", "Produksi", "Audio", "Branding", "Channel"]);
 assert.deepEqual(
   rc.mentionedDramaRoles("@all gas", ["Manager", "Audio"]),
   ["Manager", "Audio"], "@all only calls roles present in the room");
@@ -53,6 +53,13 @@ assert.deepEqual(rc.mentionedDramaRoles("@Managerx a@Naskah"), [],
 assert.deepEqual(rc.directMentionedDramaRoles("@all @Branding gas"),
   ["Branding"], "direct calls tracked even before the role joins");
 ok("mention chips fixed order, insert fills, @all/@Role parsing");
+assert.match(rc.jalankanTimText(), /@Manager jalankan tim/);
+for (const s of ["@Naskah","@Produksi","@Audio","@Branding","@Channel"])
+  assert.ok(rc.jalankanTimText().includes(s), "Jalankan Tim calls "+s);
+assert.match(rc.jalankanTimText(), /Jangan menunggu @all/);
+assert.match(rc.pingRoleText("Channel"), /^@Channel ping/);
+assert.deepEqual(rc.directMentionedDramaRoles("@Channel upload"), ["Channel"]);
+ok("drama11 Jalankan Tim + ping + @Channel parsing");
 
 // ---- episode progress ------------------------------------------
 assert.deepEqual([...rc.EPISODE_STAGES], [
@@ -360,7 +367,7 @@ assert.ok(mentionRow, "mention chips inserted above composer");
 assert.deepEqual(
   [...mentionRow.innerHTML.matchAll(/data-drama-mention="([^"]+)"/g)]
     .map((m) => m[1]),
-  ["@Manager", "@Naskah", "@Produksi", "@Audio", "@Branding", "@all"]);
+  ["@Manager", "@Naskah", "@Produksi", "@Audio", "@Branding", "@Channel", "@all"]);
 const field = byId.get("room-input");
 mentionRow.dispatch("click", { target: { closest: () => ({
   disabled: false, dataset: { dramaMention: "@Manager" } }) } });
@@ -424,7 +431,7 @@ ok("owner mention -> ⏳ pending persisted, reply -> ✅ cleared");
 const aiBox = byId.get("room-bridge-status").afterEl;
 assert.ok(aiBox, "AI section after tick-account setup");
 assert.match(aiBox.innerHTML, /🤖 AI balas di grup/);
-for (const short of ["Manager", "Naskah", "Produksi", "Audio", "Branding"]) {
+for (const short of ["Manager", "Naskah", "Produksi", "Audio", "Branding", "Channel"]) {
   assert.ok(aiBox.innerHTML.includes(`@${short}`), `lists @${short}`);
 }
 assert.match(aiBox.innerHTML, /belum ditugaskan ke akun/);

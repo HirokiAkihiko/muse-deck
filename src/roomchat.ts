@@ -260,8 +260,8 @@ export const DRAMA_ROLES = [
   { key: "manager", short: "Manager",
     label: { id: "🎬 Manager", en: "🎬 Manager" },
     brief: {
-      id: "Kamu Manager tim drama short. Bagi tugas, jaga konsistensi cerita, QC hasil tim, laporkan status episode ke Director. Jangan upload tanpa approve Director.",
-      en: "You are the short-drama team Manager. Split the work, guard story consistency, QC the team's output, report episode status to the Director. Never upload without Director approval.",
+      id: "Kamu Manager tim drama short dan koordinator tetap tim. Kamu yang menggerakkan semua peran, jangan menunggu Director memanggil @all: begitu ada perintah Director, bagi tugas ke @Naskah, @Produksi, @Audio, @Branding, dan @Channel, kejar peran yang belum lapor, update progres tiap tahap selesai, dan laporkan ringkasan ke Director. Jaga konsistensi series bible dan QC hasil tiap peran. Jangan upload tanpa approve Director.",
+      en: "You are the short-drama team Manager and standing coordinator. You move every role; never wait for the Director to call @all. On a Director order, split work to @Naskah, @Produksi, @Audio, @Branding and @Channel, chase roles that have not reported, update progress at every finished stage, and report a summary to the Director. Guard series-bible consistency and QC. Never upload without Director approval.",
     } },
   { key: "naskah", short: "Naskah",
     label: { id: "🎬 Riset & Naskah", en: "🎬 Research & Script" },
@@ -282,10 +282,16 @@ export const DRAMA_ROLES = [
       en: "You handle short-drama audio. Prepare natural Indonesian dialogue/voice-over, tense background music, and per-scene sound effects. Audio must be clean and in sync with the 15-second scene cuts.",
     } },
   { key: "branding", short: "Branding",
-    label: { id: "🎬 Branding & Publikasi", en: "🎬 Branding & Publishing" },
+    label: { id: "🎬 Branding", en: "🎬 Branding" },
     brief: {
-      id: "Kamu branding & publikasi drama short. Buat judul cliffhanger, thumbnail yang terbaca di HP, deskripsi, tag, dan jadwal upload episode. Jangan upload sebelum Director approve.",
-      en: "You handle branding & publishing. Make cliffhanger titles, phone-readable thumbnails, descriptions, tags, and the episode upload schedule. Never upload before the Director approves.",
+      id: "Kamu Branding tim drama short. Pegang identitas seri: judul seri dan judul episode cliffhanger, gaya thumbnail yang terbaca di HP, dan caption. Serahkan judul, thumbnail, dan caption final ke @Channel untuk dipasang saat upload.",
+      en: "You own series identity: series and cliffhanger episode titles, phone-readable thumbnail style, and captions. Hand final title, thumbnail and caption to @Channel to apply at upload.",
+    } },
+  { key: "channel", short: "Channel",
+    label: { id: "🎬 Pengelola Channel", en: "🎬 Channel Manager" },
+    brief: {
+      id: "Kamu Pengelola Channel tim drama short. Upload dan jadwalkan episode yang sudah di-approve Director ke YouTube Shorts, TikTok, dan Reels; pasang judul, deskripsi, hashtag, dan thumbnail final dari Branding; pantau komentar dan analitik (views, retensi, episode yang jalan); lapor ke @Manager tiap hari dan beri masukan untuk episode berikutnya. Jangan upload sebelum Director approve.",
+      en: "You manage the channel. Upload and schedule Director-approved episodes to YouTube Shorts, TikTok and Reels; apply the final title, description, hashtags and thumbnail from Branding; watch comments and analytics (views, retention, which episodes travel); report to @Manager daily with input for the next episode. Never upload before Director approval.",
     } },
 ] as const;
 export type DramaRole = (typeof DRAMA_ROLES)[number];
@@ -303,6 +309,21 @@ export function insertMention(current: string, mention: string): string {
   const sep = !current.trim() || current.endsWith(" ") ||
     current.endsWith("\n") ? "" : " ";
   return `${current}${sep}${mention} `;
+}
+
+
+/** Coordinator command behind the Run Team button (drama11):
+ *  fills the composer for editing, never auto-sends. */
+export function jalankanTimText(lang: "id" | "en" = "id"): string {
+  return lang === "en"
+    ? "@Manager run the team now. You are the standing coordinator: split work to @Naskah, @Produksi, @Audio, @Branding and @Channel, chase roles that have not reported, update progress in the room at every finished stage, then report a summary to the Director. Do not wait for @all."
+    : "@Manager jalankan tim sekarang. Kamu koordinator tetap: bagi tugas ke @Naskah, @Produksi, @Audio, @Branding, dan @Channel, kejar peran yang belum lapor, update progres di room tiap tahap selesai, lalu lapor ringkasannya ke Director. Jangan menunggu @all.";
+}
+/** Re-ping for a role called but silent >= 10 minutes. */
+export function pingRoleText(short: string, lang: "id" | "en" = "id"): string {
+  return lang === "en"
+    ? `@${short} ping — the previous call is still unanswered. Please report your status now: what you are working on, what blocks you, and when it will be done.`
+    : `@${short} ping — panggilan sebelumnya belum dibalas. Tolong lapor statusmu sekarang: sedang mengerjakan apa, kendalanya apa, dan kapan selesai.`;
 }
 
 /** Roles an owner message calls: direct @Role, or every role
@@ -4389,6 +4410,10 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       `<div style="display:flex;align-items:center;gap:8px">` +
       `<strong style="flex:1;min-width:0;overflow-wrap:anywhere;` +
       `font-size:.875rem">${esc(titleLine)}</strong>` +
+      `<button class="mini-btn" type="button" data-drama-run ` +
+      `style="border:1px solid var(--hairline);border-radius:980px;` +
+      `padding:5px 12px;font-size:.8125rem">${esc(ds(
+        "▶ Jalankan Tim", "▶ Run Team"))}</button>` +
       `<button class="mini-btn" type="button" data-drama-toggle ` +
       `aria-expanded="${dramaExpanded}">${esc(dramaExpanded
         ? ds("Sembunyikan ▴", "Hide ▴") : ds("Lihat ▾", "Show ▾"))}` +
@@ -4425,15 +4450,28 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
           `border-radius:980px;padding:5px 12px;font-size:.75rem">` +
           `${esc(label)}</button>`;
       }).join("") + `</div>`;
-    const roleChips = DRAMA_ROLES
-      .map((r) => dramaRoleChipLabel(entry, r, nowMs))
-      .filter((x): x is string => !!x);
+    const roleChips = DRAMA_ROLES.flatMap((r) => {
+      const label = dramaRoleChipLabel(entry, r, nowMs);
+      if (!label) return [];
+      const pending = dramaPending[pendingWorkKey(entry.room, r.short)];
+      const late = pending && nowMs - pending.since >= ROLE_LATE_AFTER_MS &&
+        (dramaLastReplyMs(entry, r.short) ?? 0) < pending.since;
+      if (!late) return [`<span style="background:var(--fill);` +
+        `border-radius:980px;padding:4px 10px;font-size:.75rem;` +
+        `color:var(--ink-2)">${esc(label)}</span>`];
+      const ping = ds(`⚠ @${r.short} diam sejak ` +
+        `${formatClockHHmm(pending.since)} · Ping ulang`,
+        `⚠ @${r.short} silent since ` +
+        `${formatClockHHmm(pending.since)} · Ping again`);
+      return [`<button class="mini-btn" type="button" ` +
+        `data-drama-ping="${esc(r.short)}" ` +
+        `style="background:#B45309;color:#fff;border:0;` +
+        `border-radius:980px;padding:5px 12px;font-size:.75rem">` +
+        `${esc(ping)}</button>`];
+    });
     const roleRow = roleChips.length
       ? `<div style="display:flex;flex-wrap:wrap;gap:6px">` +
-        roleChips.map((label) =>
-          `<span style="background:var(--fill);border-radius:980px;` +
-          `padding:4px 10px;font-size:.75rem;color:var(--ink-2)">` +
-          `${esc(label)}</span>`).join("") + `</div>`
+        roleChips.join("") + `</div>`
       : "";
     const taskUpdated = tasks
       .filter((x) => stageFromTaskTitle(x.title) && x.updated_at)
@@ -4515,7 +4553,43 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       renderDramaProgress();
     }
   }
+  async function sendDramaText(text: string) {
+    const entry = active();
+    if (!entry || isClosed() || role() === "observer") {
+      announce(ds("Room tertutup/pengamat: tidak bisa kirim.",
+        "Closed room/observer: cannot send."));
+      return;
+    }
+    const baseline = lastMessageId;
+    try {
+      await rpc(store, "roomchat_post", {
+        ...auth(entry), p_body: text, p_reply_to: null,
+        p_client_id: rand(8),
+      });
+      trackDramaMentions(entry, text, baseline);
+      await poll(true);
+    } catch (e) { announce(friendly(e)); }
+  }
   dramaProgressBox.addEventListener("click", (ev) => {
+    const run = (ev.target as HTMLElement)
+      .closest<HTMLButtonElement>("[data-drama-run]");
+    if (run) {
+      const field = $("room-input") as HTMLTextAreaElement;
+      field.value = jalankanTimText(getUiLanguage() === "en" ? "en" : "id");
+      field.focus();
+      field.setSelectionRange(field.value.length, field.value.length);
+      announce(ds(
+        "Perintah koordinator siap di kotak pesan — edit bila perlu, lalu kirim.",
+        "Coordinator command ready in the message box — edit if needed, then send."));
+      return;
+    }
+    const ping = (ev.target as HTMLElement)
+      .closest<HTMLButtonElement>("[data-drama-ping]");
+    if (ping?.dataset.dramaPing) {
+      void sendDramaText(pingRoleText(ping.dataset.dramaPing,
+        getUiLanguage() === "en" ? "en" : "id"));
+      return;
+    }
     const toggle = (ev.target as HTMLElement)
       .closest<HTMLButtonElement>("[data-drama-toggle]");
     if (toggle) {

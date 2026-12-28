@@ -5769,9 +5769,7 @@ class MainActivity : AppCompatActivity() {
         private val dramaRoles = listOf(
             DramaRoleDef(
                 "manager", "Manager", "🎬 Manager",
-                "Kamu Manager tim drama short. Bagi tugas, jaga " +
-                    "konsistensi cerita, QC hasil tim, laporkan " +
-                    "status episode ke Director."
+                "Kamu Manager tim drama short dan koordinator tetap tim. Kamu yang menggerakkan semua peran, jangan menunggu Director memanggil @all: begitu ada perintah Director, bagi tugas ke @Naskah, @Produksi, @Audio, @Branding, dan @Channel, kejar peran yang belum lapor, update progres tiap tahap selesai, dan laporkan ringkasan ke Director. Jaga konsistensi series bible dan QC hasil tiap peran. Jangan upload tanpa approve Director."
             ),
             DramaRoleDef(
                 "naskah", "Naskah", "🎬 Riset & Naskah",
@@ -5794,11 +5792,12 @@ class MainActivity : AppCompatActivity() {
                     "tegang, sound effect per adegan 15 detik."
             ),
             DramaRoleDef(
-                "branding", "Branding", "🎬 Branding & Publikasi",
-                "Kamu branding & publikasi drama short. Buat " +
-                    "judul cliffhanger, konsep thumbnail terbaca " +
-                    "di HP, deskripsi, tag, jadwal upload. " +
-                    "Jangan upload sebelum Director approve."
+                "branding", "Branding", "🎬 Branding",
+                "Kamu Branding tim drama short. Pegang identitas seri: judul seri dan judul episode cliffhanger, gaya thumbnail yang terbaca di HP, dan caption. Serahkan judul, thumbnail, dan caption final ke @Channel untuk dipasang saat upload."
+            ),
+            DramaRoleDef(
+                "channel", "Channel", "🎬 Pengelola Channel",
+                "Kamu Pengelola Channel tim drama short. Upload dan jadwalkan episode yang sudah di-approve Director ke YouTube Shorts, TikTok, dan Reels; pasang judul, deskripsi, hashtag, dan thumbnail final dari Branding; pantau komentar dan analitik (views, retensi, episode yang jalan); lapor ke @Manager tiap hari dan beri masukan untuk episode berikutnya. Jangan upload sebelum Director approve."
             )
         )
 
@@ -6280,6 +6279,26 @@ class MainActivity : AppCompatActivity() {
             )
             headRow.addView(
                 smallButton(
+                    s("▶ Jalankan Tim", "▶ Run Team")
+                ) {
+                    // Isi composer supaya Director bisa edit
+                    // sebelum kirim; tidak auto-kirim.
+                    val field = messageField
+                    if (field != null) {
+                        field.setText(jalankanTimText())
+                        field.setSelection(field.text.length)
+                        field.requestFocus()
+                        toast(
+                            s(
+                                "Perintah koordinator siap di kotak pesan — edit bila perlu, lalu kirim.",
+                                "Coordinator command ready in the message box — edit if needed, then send."
+                            )
+                        )
+                    }
+                }
+            )
+            headRow.addView(
+                smallButton(
                     if (progressExpanded) {
                         s("Sembunyikan ▴", "Hide ▴")
                     } else {
@@ -6421,6 +6440,44 @@ class MainActivity : AppCompatActivity() {
                         "○ @${role.short} belum aktif",
                         "○ @${role.short} not active yet"
                     )
+                }
+                if (work == RoleWork.LATE) {
+                    roleRow.addView(
+                        Button(this@MainActivity).apply {
+                            text = s(
+                                "⚠ @${
+                                    role.short
+                                } diam sejak " +
+                                    clockLabel(pending!!.sinceMs) +
+                                    " · Ping ulang",
+                                "⚠ @${role.short} silent since " +
+                                    clockLabel(pending!!.sinceMs) +
+                                    " · Ping again"
+                            )
+                            isAllCaps = false
+                            textSize = 12f
+                            setTextColor(Color.WHITE)
+                            background = roundedBg(
+                                Color.parseColor("#B45309"), 16
+                            )
+                            minHeight = dp(34)
+                            minWidth = 0
+                            minimumWidth = 0
+                            setPadding(dp(10), 0, dp(10), 0)
+                            layoutParams =
+                                LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams
+                                        .WRAP_CONTENT,
+                                    dp(34)
+                                ).apply { marginEnd = dp(6) }
+                            setOnClickListener {
+                                sendRoomText(
+                                    room, pingRoleText(role.short)
+                                )
+                            }
+                        }
+                    )
+                    continue
                 }
                 roleRow.addView(
                     TextView(this@MainActivity).apply {
@@ -7219,7 +7276,7 @@ class MainActivity : AppCompatActivity() {
             }
             for (mention in listOf(
                 "@Manager", "@Naskah", "@Produksi",
-                "@Audio", "@Branding", "@all"
+                "@Audio", "@Branding", "@Channel", "@all"
             )) {
                 mentionRow.addView(
                     Button(this@MainActivity).apply {
@@ -8589,7 +8646,8 @@ class MainActivity : AppCompatActivity() {
                     "naskah" to "🎬 Riset & Naskah",
                     "video" to "🎬 Produksi Video",
                     "audio" to "🎬 Audio & Musik",
-                    "branding" to "🎬 Branding & Publikasi"
+                    "branding" to "🎬 Branding",
+                    "channel" to "🎬 Pengelola Channel"
                 )
                 val accs = store.loadAccounts()
                 for ((key, label) in labels) {
@@ -9122,6 +9180,20 @@ class MainActivity : AppCompatActivity() {
                         "Write the message in the message box first."
                     ),
                     error = true
+                )
+                return
+            }
+            sendRoomText(room, text)
+        }
+
+        /** Kirim satu pesan teks ke room (composer / ping). */
+        private fun sendRoomText(room: SavedRoom, text: String) {
+            if (room.closed || room.myRole == "observer") {
+                announce(
+                    s(
+                        "✗ Room tertutup / kamu pengamat: pesan tidak bisa dikirim.",
+                        "✗ Closed room / observer: cannot send."
+                    ), error = true
                 )
                 return
             }
