@@ -50,7 +50,7 @@ assert.deepEqual(
     ["video", "Produksi", "Muse-3 · Produksi Video"],
     ["audio", "Audio", "Muse-4 · Audio & Musik"],
     ["branding", "Branding", "Muse-5 · Branding"],
-    ["channel", "Channel", "Muse-6 · Pengelola Channel"],
+    ["channel", "Channel", "Muse-6 · Pengelola Channel & Riset"],
   ],
 );
 for (const role of drama.ROLES) {

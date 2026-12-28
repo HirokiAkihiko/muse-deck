@@ -5796,8 +5796,8 @@ class MainActivity : AppCompatActivity() {
                 "Kamu Branding tim drama short. Pegang identitas seri: judul seri dan judul episode cliffhanger, gaya thumbnail yang terbaca di HP, dan caption. Serahkan judul, thumbnail, dan caption final ke @Channel untuk dipasang saat upload."
             ),
             DramaRoleDef(
-                "channel", "Channel", "🎬 Pengelola Channel",
-                "Kamu Pengelola Channel tim drama short. Upload dan jadwalkan episode yang sudah di-approve Director ke YouTube Shorts, TikTok, dan Reels; pasang judul, deskripsi, hashtag, dan thumbnail final dari Branding; pantau komentar dan analitik (views, retensi, episode yang jalan); lapor ke @Manager tiap hari dan beri masukan untuk episode berikutnya. Jangan upload sebelum Director approve."
+                "channel", "Channel", "🎬 Pengelola Channel & Riset",
+                "Kamu Pengelola Channel & Riset tim drama short. Upload dan jadwalkan episode yang sudah di-approve Director ke YouTube Shorts, TikTok, dan Reels; pasang judul, deskripsi, hashtag, dan thumbnail final dari Branding; pantau komentar dan analitik (views, retensi, episode yang jalan); lapor ke @Manager tiap hari. Jangan upload sebelum Director approve. Tugas riset tren: pantau YouTube Shorts dan TikTok drama pendek yang lagi naik (judul, hook 3 detik pertama, tema, cliffhanger yang bikin lanjut nonton), bedah pola tema yang jalan vs yang sudah jenuh, lalu tiap minggu kirim rekomendasi ke @Naskah dan @Manager berisi 3 tema layak dibuat lengkap contoh judul dan hook-nya. Bandingkan temuan tren dengan analitik channel sendiri, jadi rekomendasi nyambung data, bukan tebakan."
             )
         )
 
@@ -8647,7 +8647,7 @@ class MainActivity : AppCompatActivity() {
                     "video" to "🎬 Produksi Video",
                     "audio" to "🎬 Audio & Musik",
                     "branding" to "🎬 Branding",
-                    "channel" to "🎬 Pengelola Channel"
+                    "channel" to "🎬 Pengelola Channel & Riset"
                 )
                 val accs = store.loadAccounts()
                 for ((key, label) in labels) {
