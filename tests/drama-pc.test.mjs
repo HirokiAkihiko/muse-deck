@@ -49,8 +49,8 @@ assert.deepEqual(
     ["naskah", "Naskah", "Muse-2 · Riset & Naskah"],
     ["video", "Produksi", "Muse-3 · Produksi Video"],
     ["audio", "Audio", "Muse-4 · Audio & Musik"],
-    ["branding", "Branding", "Muse-5 · Branding"],
-    ["channel", "Channel", "Muse-6 · Pengelola Channel & Riset"],
+    ["branding", "Branding", "Muse-5 · Branding & Riset Kemasan"],
+    ["channel", "Channel", "Muse-6 · Pengelola Channel & Riset Pasar"],
   ],
 );
 for (const role of drama.ROLES) {
@@ -59,6 +59,10 @@ for (const role of drama.ROLES) {
 }
 assert.match(drama.ROLES[2].instruction, /artflowgen\.com \(tanpa kredit Flow\)/);
 assert.match(drama.ROLES[0].instruction, /Jangan upload tanpa approve Director\./);
+assert.match(drama.ROLES[0].instruction, /@Channel riset tema dulu.*@Branding riset kemasan.*@Naskah menulis/);
+assert.match(drama.ROLES[4].instruction, /maksimal 3 kata.*2 opsi A\/B/);
+assert.match(drama.ROLES[5].instruction, /median views.*48-72 jam.*di bawah 500 views/);
+assert.doesNotMatch(drama.ROLES[5].instruction, /contoh judul dan hook/);
 assert.deepEqual([...drama.STAGES], [
   "Brief", "Naskah", "Adegan", "Audio",
   "Thumbnail", "QC", "Approve Director", "Upload",
