@@ -4658,7 +4658,7 @@ fn roomchat_http_host_private(host: &str) -> bool {
     }
     let parts: Vec<&str> = h.split('.').collect();
     if parts.len() != 4 { return false; }
-    let nums: Vec<u16> = match parts.iter().map(|p| p.parse::<u16>()).collect::<Result<_, _>>() {
+    let nums: Vec<u16> = match parts.iter().map(|p| p.parse::<u16>()).collect::<Result<Vec<u16>, _>>() {
         Ok(n) if n.iter().all(|n| *n <= 255) => n,
         _ => return false,
     };
