@@ -3073,6 +3073,15 @@ class MainActivity : AppCompatActivity() {
                 )
                 return@registerForActivityResult
             }
+            // Format dicek dulu, kata sandi diminta sesudahnya —
+            // file yang salah tidak boleh terlihat seperti kata
+            // sandi yang salah.
+            try {
+                BackupCrypto.validateFormat(text)
+            } catch (e: Exception) {
+                toast(e.message ?: "File ini bukan backup Tim Drama Muse.")
+                return@registerForActivityResult
+            }
             backupPasswordDialog(import = true) { password ->
                 try {
                     val payload = JSONObject(

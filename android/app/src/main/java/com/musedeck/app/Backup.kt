@@ -69,24 +69,57 @@ object BackupCrypto {
             .toString(2)
     }
 
-    /** Dekripsi teks file backup -> payload JSON. Throw bila salah. */
-    fun decrypt(password: CharArray, fileText: String): String {
+    /**
+     * Cek format file TANPA kata sandi, supaya UI bisa menolak
+     * file yang salah sebelum meminta kata sandi. Membedakan:
+     * bukan backup, backup format PC lama (impor lewat PC),
+     * versi tidak didukung, dan file rusak.
+     */
+    fun validateFormat(fileText: String) {
         val obj = try {
             JSONObject(fileText.trim())
         } catch (e: Exception) {
-            throw BackupException("File ini bukan backup Tim Drama Muse.")
+            throw BackupException(
+                "File ini bukan backup Tim Drama Muse. Tidak ada yang diubah."
+            )
+        }
+        if (obj.optString("magic") == "muse-deck-backup") {
+            throw BackupException(
+                "File ini backup format PC lama. Impor lewat aplikasi PC " +
+                    "(menu Impor Backup), lalu ekspor ulang dari sana " +
+                    "supaya bisa dipulihkan di HP. Tidak ada yang diubah."
+            )
         }
         if (obj.optString("format") != FORMAT) {
-            throw BackupException("File ini bukan backup Tim Drama Muse.")
+            throw BackupException(
+                "File ini bukan backup Tim Drama Muse. Tidak ada yang diubah."
+            )
         }
         if (obj.optInt("version", -1) != VERSION) {
             throw BackupException(
-                "Versi backup ${obj.optInt("version")} tidak didukung aplikasi ini."
+                "Versi backup ${obj.optInt("version")} tidak didukung " +
+                    "aplikasi ini. Perbarui aplikasi lalu coba lagi."
             )
         }
+        if (obj.optString("kdf") != "PBKDF2WithHmacSHA256" ||
+            obj.optString("salt").isEmpty() ||
+            obj.optString("iv").isEmpty() ||
+            obj.optString("data").isEmpty()
+        ) {
+            throw BackupException(
+                "File backup Tim Drama ini rusak (bagian enkripsinya " +
+                    "tidak lengkap). Tidak ada yang diubah."
+            )
+        }
+    }
+
+    /** Dekripsi teks file backup -> payload JSON. Throw bila salah. */
+    fun decrypt(password: CharArray, fileText: String): String {
+        validateFormat(fileText)
+        val obj = JSONObject(fileText.trim())
         val iterations = obj.optInt("iterations", 0)
         if (iterations < 50_000 || iterations > 2_000_000) {
-            throw BackupException("Parameter backup tidak wajar, file ditolak.")
+            throw BackupException("Parameter enkripsi backup ini tidak wajar, file ditolak. Tidak ada yang diubah.")
         }
         val decoder = Base64.getDecoder()
         val salt: ByteArray
@@ -97,10 +130,10 @@ object BackupCrypto {
             iv = decoder.decode(obj.optString("iv"))
             body = decoder.decode(obj.optString("data"))
         } catch (e: Exception) {
-            throw BackupException("Isi backup rusak (bukan base64).")
+            throw BackupException("File backup ini rusak (isinya tidak terbaca). Tidak ada yang diubah.")
         }
         if (salt.size < 8 || iv.size != IV_BYTES || body.isEmpty()) {
-            throw BackupException("Isi backup rusak (ukuran tidak wajar).")
+            throw BackupException("File backup ini rusak (ukuran tidak wajar). Tidak ada yang diubah.")
         }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(
@@ -112,7 +145,7 @@ object BackupCrypto {
             String(cipher.doFinal(body), Charsets.UTF_8)
         } catch (e: Exception) {
             throw BackupException(
-                "Backup tidak bisa dibuka: kata sandi salah atau file rusak."
+                "Backup tidak bisa dibuka: kata sandi salah atau file rusak. Tidak ada yang diubah."
             )
         }
     }

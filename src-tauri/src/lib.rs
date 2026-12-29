@@ -223,6 +223,10 @@ struct AppState {
     /// persisted — after a restart nothing is being tracked and
     /// the shell must not claim otherwise.
     new_chat_tracking: Mutex<Option<NewChatTracking>>,
+    /// Backup file picked + format-validated, waiting for its
+    /// password (memory only, cleared on import attempt). The
+    /// encrypted text never reaches the frontend.
+    pending_backup: Mutex<Option<(backup::BackupKind, String, String)>>,
     /// Identical Windows browser args for every webview, built once
     /// at startup (includes --accept-lang from isolation settings).
     #[cfg(target_os = "windows")]
@@ -5941,17 +5945,19 @@ async fn export_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
     Ok(snapshot(&app))
 }
 
-#[tauri::command]
-async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, String> {
-    if *app.state::<AppState>().locked.lock().unwrap() {
-        return Err("Muse Deck is locked.".to_string());
-    }
+/// Pick a backup file, read it (20 MB cap, same as Android) and
+/// sniff its envelope. Returns (file name, text, kind); None when
+/// the user cancels. Format errors are Indonesian and raised
+/// BEFORE any password is asked.
+async fn pick_backup_text(
+    app: &AppHandle,
+) -> Result<Option<(String, String, backup::BackupKind)>, String> {
     let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
     let mut builder = app
         .dialog()
         .file()
-        .set_title("Choose a Muse Deck backup")
-        .add_filter("Muse Deck backup", &["json"]);
+        .set_title("Pilih file backup Tim Drama Muse")
+        .add_filter("Backup Tim Drama Muse", &["json"]);
     if let Some(window) = app.get_window("main") {
         builder = builder.set_parent(&window);
     }
@@ -5965,12 +5971,107 @@ async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
         .await
         .map_err(|e| e.to_string())?;
     let Some(path) = path else {
-        return Err("Import cancelled.".to_string());
+        return Ok(None);
     };
-    let text = read_text_capped(&path, 16 * 1024 * 1024)
-        .map_err(|e| format!("Could not read that file: {e}"))?
-        .ok_or_else(|| "That file is too large to be a Muse Deck backup.".to_string())?;
-    let mut payload = backup::decrypt_backup(&text, &password)?;
+    let name = std::path::Path::new(&path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "backup.json".to_string());
+    let text = read_text_capped(&path, 20 * 1024 * 1024)
+        .map_err(|e| format!("File tidak bisa dibaca: {e}"))?
+        .ok_or_else(|| {
+            "File ini terlalu besar untuk backup Tim Drama Muse. Tidak ada yang diubah."
+                .to_string()
+        })?;
+    let kind = backup::detect_backup_kind(&text)?;
+    Ok(Some((name, text, kind)))
+}
+
+/// Step 1 of the unified import: pick + validate the file first.
+/// The UI asks for the password only after this succeeds, so a
+/// wrong-format file never looks like a wrong password.
+#[tauri::command]
+async fn pick_backup_file(app: AppHandle) -> Result<Option<serde_json::Value>, String> {
+    if *app.state::<AppState>().locked.lock().unwrap() {
+        return Err("Aplikasi terkunci.".to_string());
+    }
+    let Some((name, text, kind)) = pick_backup_text(&app).await? else {
+        return Ok(None);
+    };
+    *app.state::<AppState>().pending_backup.lock().unwrap() = Some((kind, text, name.clone()));
+    Ok(Some(serde_json::json!({
+        "kind": kind.as_str(),
+        "label": kind.label_id(),
+        "fileName": name,
+    })))
+}
+
+/// Step 2: decrypt the picked backup with its password and apply
+/// it, whichever envelope it carries. Returns {kind, ...summary};
+/// Tim Drama summaries carry drama/roomchat for the frontend to
+/// seed, desktop summaries are just {kind:"desktop"} (the
+/// frontend re-reads the snapshot).
+#[tauri::command]
+async fn import_picked_backup(
+    app: AppHandle,
+    password: String,
+) -> Result<serde_json::Value, String> {
+    if *app.state::<AppState>().locked.lock().unwrap() {
+        return Err("Aplikasi terkunci.".to_string());
+    }
+    if password.is_empty() {
+        return Err("Kata sandi backup belum diisi.".to_string());
+    }
+    // Clone, don't take: a wrong password must be retryable in
+    // the same dialog without re-picking the file. Cleared only
+    // after a successful import.
+    let pending = app
+        .state::<AppState>()
+        .pending_backup
+        .lock()
+        .unwrap()
+        .clone();
+    let Some((kind, text, _name)) = pending else {
+        return Err("Belum ada file backup dipilih. Pilih file dulu.".to_string());
+    };
+    let result = match kind {
+        backup::BackupKind::TimDrama => {
+            let mut summary = apply_timdrama_backup(&app, &text, &password)?;
+            if let Some(obj) = summary.as_object_mut() {
+                obj.insert("kind".to_string(), serde_json::json!("timdrama"));
+            }
+            summary
+        }
+        backup::BackupKind::Desktop => {
+            apply_desktop_backup(&app, &text, &password)?;
+            serde_json::json!({ "kind": "desktop" })
+        }
+    };
+    *app.state::<AppState>().pending_backup.lock().unwrap() = None;
+    Ok(result)
+}
+
+#[tauri::command]
+async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, String> {
+    if *app.state::<AppState>().locked.lock().unwrap() {
+        return Err("Muse Deck is locked.".to_string());
+    }
+    let Some((_name, text, kind)) = pick_backup_text(&app).await? else {
+        return Err("Impor dibatalkan.".to_string());
+    };
+    if kind != backup::BackupKind::Desktop {
+        return Err("File ini backup Tim Drama; impor lewat menu Impor Backup.".to_string());
+    }
+    apply_desktop_backup(&app, &text, &password)
+}
+
+/// Decrypt + apply a desktop Argon2 backup (format PC lama).
+fn apply_desktop_backup(
+    app: &AppHandle,
+    text: &str,
+    password: &str,
+) -> Result<Snapshot, String> {
+    let mut payload = backup::decrypt_backup(text, password)?;
     backup::validate_payload(&mut payload)?;
     // Validate every profile config before touching current data.
     for profile in &payload.state.profiles {
@@ -6048,11 +6149,11 @@ async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
         store.save_state()?;
     }
     app.state::<AppState>().agent_radar.lock().unwrap().clear();
-    clear_auto_approve_state(&app);
+    clear_auto_approve_state(app);
     // Imported auto-approve arrives switched off (backup.rs);
     // push the flag so existing pages stop reporting at once.
     for account in &old_accounts {
-        refresh_auto_approve(&app, &account.id);
+        refresh_auto_approve(app, &account.id);
     }
     // Close webviews of accounts that no longer exist, create the rest.
     let new_ids: Vec<String> = {
@@ -6067,7 +6168,7 @@ async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
             }
         }
     }
-    close_auth_popups(&app);
+    close_auth_popups(app);
     // Imported hotkey/zoom must take effect now, not at next restart:
     // existing webviews keep their old zoom and the OS keeps the old
     // shortcut registration otherwise.
@@ -6081,8 +6182,8 @@ async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
                 store.state.accounts.clone(),
             )
         };
-        if let Err(e) = register_hotkeys(&app, &hotkey) {
-            toast(&app, &e);
+        if let Err(e) = register_hotkeys(app, &hotkey) {
+            toast(app, &e);
         }
         for account in &accounts {
             if let Some(webview) = app.get_webview(&account_label(&account.id)) {
@@ -6090,9 +6191,9 @@ async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
             }
         }
     }
-    emit_state(&app);
+    emit_state(app);
     toast(
-        &app,
+        app,
         "Backup imported. Muse sign-in sessions are not part of a backup, so sign in again on each account.",
     );
     // Route first (request_route blocks immediately and apply_route
@@ -6100,7 +6201,7 @@ async fn import_backup(app: AppHandle, password: String) -> Result<Snapshot, Str
     // webviews before this used to load them on the *previous*
     // route, e.g. direct, while the imported route was a VPN.
     request_route(app.clone(), imported_route);
-    Ok(snapshot(&app))
+    Ok(snapshot(app))
 }
 
 // ------------------------------------------------- Tim Drama (Android)
@@ -6132,32 +6233,22 @@ async fn import_timdrama_backup(
     if *app.state::<AppState>().locked.lock().unwrap() {
         return Err("Muse Deck is locked.".to_string());
     }
-    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
-    let mut builder = app
-        .dialog()
-        .file()
-        .set_title("Choose a Tim Drama Muse backup")
-        .add_filter("Tim Drama backup", &["json"]);
-    if let Some(window) = app.get_window("main") {
-        builder = builder.set_parent(&window);
-    }
-    builder.pick_file(move |file| {
-        let path = file
-            .and_then(|f| f.into_path().ok())
-            .map(|p| p.to_string_lossy().to_string());
-        let _ = tx.send(path);
-    });
-    let path = tauri::async_runtime::spawn_blocking(move || rx.recv().unwrap_or(None))
-        .await
-        .map_err(|e| e.to_string())?;
-    let Some(path) = path else {
-        return Err("Import cancelled.".to_string());
+    let Some((_name, text, kind)) = pick_backup_text(&app).await? else {
+        return Err("Impor dibatalkan.".to_string());
     };
-    // Same 20 MB cap Android applies on import.
-    let text = read_text_capped(&path, 20 * 1024 * 1024)
-        .map_err(|e| format!("Could not read that file: {e}"))?
-        .ok_or_else(|| "That file is too large to be a Tim Drama backup.".to_string())?;
-    let payload = backup::decrypt_timdrama_backup(&text, &password)?;
+    if kind != backup::BackupKind::TimDrama {
+        return Err("File ini backup format PC lama; impor lewat menu Impor Backup.".to_string());
+    }
+    apply_timdrama_backup(&app, &text, &password)
+}
+
+/// Decrypt + apply a Tim Drama backup (format sekarang, HP + PC).
+fn apply_timdrama_backup(
+    app: &AppHandle,
+    text: &str,
+    password: &str,
+) -> Result<serde_json::Value, String> {
+    let payload = backup::decrypt_timdrama_backup(text, password)?;
     let (existing_accounts, existing_vault_ids) = {
         let state = app.state::<AppState>();
         let store = state.store.lock().unwrap();
@@ -6234,9 +6325,9 @@ async fn import_timdrama_backup(
         store.state.route.clone()
     };
     app.state::<AppState>().agent_radar.lock().unwrap().clear();
-    clear_auto_approve_state(&app);
+    clear_auto_approve_state(app);
     for account in &old_accounts {
-        refresh_auto_approve(&app, &account.id);
+        refresh_auto_approve(app, &account.id);
     }
     let new_ids: Vec<String> = import.accounts.iter().map(|a| a.id.clone()).collect();
     for account in &old_accounts {
@@ -6246,7 +6337,7 @@ async fn import_timdrama_backup(
             }
         }
     }
-    close_auth_popups(&app);
+    close_auth_popups(app);
     // Inject cookies into webviews that already exist (same account
     // was open before the import). New accounts have no webview
     // yet and creating one here would load it before the route is
@@ -6265,7 +6356,7 @@ async fn import_timdrama_backup(
             .unwrap_or(true);
         let applied = !sleeping
             && app.get_webview(&account_label(account_id)).is_some()
-            && apply_cookies_to_webview(&app, account_id, cookies).is_ok();
+            && apply_cookies_to_webview(app, account_id, cookies).is_ok();
         if applied {
             cookies_applied.push(name.clone());
         } else {
@@ -6277,9 +6368,9 @@ async fn import_timdrama_backup(
             "status": if applied { "applied" } else { "stored" },
         }));
     }
-    emit_state(&app);
+    emit_state(app);
     toast(
-        &app,
+        app,
         &format!(
             "Tim Drama backup imported: {} account(s), {} room(s).",
             import.accounts.len(),
@@ -7068,6 +7159,7 @@ pub fn run() {
                 auto_approve_approved: Mutex::new(std::collections::HashMap::new()),
                 last_applied_route_kind: Mutex::new(None),
                 new_chat_tracking: Mutex::new(None),
+                pending_backup: Mutex::new(None),
                 #[cfg(target_os = "windows")]
                 browser_args: browser_args.clone(),
             });
@@ -7309,6 +7401,8 @@ pub fn run() {
             open_leak_test,
             export_backup,
             import_backup,
+            pick_backup_file,
+            import_picked_backup,
             export_timdrama_backup,
             import_timdrama_backup,
         ])

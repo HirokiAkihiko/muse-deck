@@ -746,58 +746,89 @@ window.addEventListener("timdrama-restore-backup", () => {
   dramaBackupDialog(true);
 });
 
-function dramaBackupDialog(importing: boolean) {
+async function applyTimdramaImportResult(res: Record<string, unknown>) {
+  if (res.drama && typeof res.drama === "object") {
+    saveDramaState(fromAndroidPrefs(
+      res.drama as Record<string, unknown>));
+  }
+  if (res.roomchat && typeof res.roomchat === "object") {
+    seedRoomchatFromBackup(res.roomchat as Record<string, unknown>);
+  }
+  // The Room page loaded its store at startup; reload it
+  // from the seeded localStorage or it renders the empty
+  // pre-import config and persist() clobbers the import.
+  const roomCheck = reloadRoomchatFromStorage();
+  let rolesAssigned = 0;
+  try {
+    rolesAssigned = Object.keys(
+      loadDramaState().roleAssignments ?? {}).length;
+  } catch { /* keep 0 */ }
+  if (!roomCheck.supabase || roomCheck.rooms === 0) {
+    toast(`⚠ Backup terimpor (${res.accounts ?? 0} akun) tapi room/Supabase kosong di file backup — ekspor ulang dari HP sesudah room Drama terbuka, lalu impor lagi.`);
+  }
+  const applied = Array.isArray(res.cookiesApplied) ? res.cookiesApplied : [];
+  const stored = Array.isArray(res.cookiesStored) ? res.cookiesStored : [];
+  const failed = Array.isArray(res.cookiesFailed) ? res.cookiesFailed : [];
+  toast(`✅ Backup dipulihkan & terverifikasi: ${res.accounts ?? 0} akun, ${roomCheck.rooms} room, Supabase ${roomCheck.supabase ? "terisi" : "KOSONG"}, ${rolesAssigned} peran ditugaskan. Cookie sesi: ${applied.length} langsung aktif, ${stored.length} tersimpan (aktif saat akun dibuka)${failed.length ? `, ${failed.length} gagal (${failed.join(", ")})` : ""}.`);
+  try { render(await invoke<Snapshot>("get_snapshot")); } catch { /* state-changed will catch up */ }
+  dramaHandle?.refresh();
+}
+
+/// Unified import: pick the file FIRST (format is validated by
+/// the backend before any password is asked), then ask for the
+/// password. Accepts both the Tim Drama backup and the older
+/// desktop backup — one menu entry, no wrong-door rejection.
+async function unifiedBackupImport() {
+  let picked: { kind: string; label: string; fileName: string } | null;
+  try {
+    picked = await invoke("pick_backup_file");
+  } catch (error) {
+    fail(error);
+    return;
+  }
+  if (!picked) return; // user cancelled the picker
+  const { kind, label, fileName } = picked;
   showModal({
-    title: importing ? "💾 Impor Backup Tim Drama (dari HP)" : "💾 Ekspor Backup Tim Drama (ke HP)",
-    bodyHtml: importing
-      ? "<p>Pilih file <b>timdrama-backup-*.json</b> dari HP dan masukkan kata sandinya. Akun, peran, room grup, Supabase, series bible, papan episode, VPN, dan cookie sesi dipulihkan; konfigurasi PC ini diganti. Auto-approve dimatikan.</p>"
-      : "<p>File terenkripsi kata sandi berisi akun + peran, room grup + token, Supabase, series bible, papan episode, VPN, dan cookie sesi tersimpan. Bisa dipulihkan di HP lewat menu Backup Pindah HP. File setara kunci akun.</p>",
-    input: { value: "", placeholder: "Kata sandi backup (min. 8 karakter)", password: true },
-    okLabel: importing ? "Pilih File & Pulihkan" : "Pilih Lokasi & Simpan",
+    title: "💾 Impor Backup",
+    bodyHtml: kind === "timdrama"
+      ? `<p>File <b>${fileName}</b> terbaca sebagai ${label}. Masukkan kata sandi backup-nya. Akun, peran, room grup, Supabase, series bible, papan episode, VPN, dan cookie sesi dipulihkan; konfigurasi PC ini diganti. Auto-approve dimatikan.</p>`
+      : `<p>File <b>${fileName}</b> terbaca sebagai ${label}. Masukkan kata sandi backup-nya. Ini mengganti akun, profil VPN, dan pengaturan sekarang dengan isi backup. <strong>Sesi login Muse tidak dipulihkan</strong> — kamu akan login lagi di tiap akun.</p>`,
+    input: { value: "", placeholder: "Kata sandi backup", password: true },
+    okLabel: "Pulihkan Backup",
     onOk: async (password) => {
-      if (password.length < 8) throw "Kata sandi backup minimal 8 karakter.";
-      if (importing) {
-        const res = await invoke<Record<string, unknown>>(
-          "import_timdrama_backup", { password });
-        if (res.drama && typeof res.drama === "object") {
-          saveDramaState(fromAndroidPrefs(
-            res.drama as Record<string, unknown>));
-        }
-        if (res.roomchat && typeof res.roomchat === "object") {
-          seedRoomchatFromBackup(res.roomchat as Record<string, unknown>);
-        }
-        // The Room page loaded its store at startup; reload it
-        // from the seeded localStorage or it renders the empty
-        // pre-import config and persist() clobbers the import.
-        const roomCheck = reloadRoomchatFromStorage();
-        // Read back what actually persisted (counts only, no
-        // secrets) so a silent partial import is visible.
-        let rolesAssigned = 0;
-        try {
-          rolesAssigned = Object.keys(
-            loadDramaState().roleAssignments ?? {}).length;
-        } catch { /* keep 0 */ }
-        if (!roomCheck.supabase || roomCheck.rooms === 0) {
-          toast(`⚠ Backup terimpor (${res.accounts ?? 0} akun) tapi room/Supabase kosong di file backup — ekspor ulang dari HP sesudah room Drama terbuka, lalu impor lagi.`);
-        }
-        const applied = Array.isArray(res.cookiesApplied) ? res.cookiesApplied : [];
-        const stored = Array.isArray(res.cookiesStored) ? res.cookiesStored : [];
-        const failed = Array.isArray(res.cookiesFailed) ? res.cookiesFailed : [];
-        toast(`✅ Backup dipulihkan & terverifikasi: ${res.accounts ?? 0} akun, ${roomCheck.rooms} room, Supabase ${roomCheck.supabase ? "terisi" : "KOSONG"}, ${rolesAssigned} peran ditugaskan. Cookie sesi: ${applied.length} langsung aktif, ${stored.length} tersimpan (aktif saat akun dibuka)${failed.length ? `, ${failed.length} gagal (${failed.join(", ")})` : ""}.`);
-        // Accounts were replaced in Rust state; pull a fresh
-        // snapshot so Drama/Room seating lists show imported
-        // accounts, not the pre-import "Account 1".
+      if (!password) throw "Kata sandi backup belum diisi.";
+      const res = await invoke<Record<string, unknown>>(
+        "import_picked_backup", { password });
+      if (res.kind === "timdrama") {
+        await applyTimdramaImportResult(res);
+      } else {
+        toast("✅ Backup terimpor. Sesi login Muse tidak ikut backup format lama, jadi login lagi di tiap akun.");
         try { render(await invoke<Snapshot>("get_snapshot")); } catch { /* state-changed will catch up */ }
         dramaHandle?.refresh();
-      } else {
-        const res = await invoke<Record<string, unknown>>(
-          "export_timdrama_backup", {
-            password,
-            drama: toAndroidPrefs(loadDramaState()),
-            roomchat: roomchatForBackup(),
-          });
-        toast(`✅ Backup Tim Drama tersimpan: ${res.accounts ?? 0} akun, ${res.rooms ?? 0} room, cookie sesi ${res.cookies ?? 0} akun.`);
       }
+    },
+  });
+}
+
+function dramaBackupDialog(importing: boolean) {
+  if (importing) {
+    void unifiedBackupImport();
+    return;
+  }
+  showModal({
+    title: "💾 Ekspor Backup Tim Drama",
+    bodyHtml: "<p>File terenkripsi kata sandi berisi akun + peran, room grup + token, Supabase, series bible, papan episode, VPN, dan cookie sesi tersimpan. Bisa dipulihkan di HP maupun PC lewat menu Impor Backup. File setara kunci akun.</p>",
+    input: { value: "", placeholder: "Kata sandi backup (min. 8 karakter)", password: true },
+    okLabel: "Pilih Lokasi & Simpan",
+    onOk: async (password) => {
+      if (password.length < 8) throw "Kata sandi backup minimal 8 karakter.";
+      const res = await invoke<Record<string, unknown>>(
+        "export_timdrama_backup", {
+          password,
+          drama: toAndroidPrefs(loadDramaState()),
+          roomchat: roomchatForBackup(),
+        });
+      toast(`✅ Backup Tim Drama tersimpan: ${res.accounts ?? 0} akun, ${res.rooms ?? 0} room, cookie sesi ${res.cookies ?? 0} akun.`);
     },
   });
 }
@@ -5100,31 +5131,11 @@ function wireEvents() {
     });
   };
 
-  $("backup-export").addEventListener("click", () => {
-    passwordModal(
-      t("exportBackupTitle"),
-      `<p>${t("exportBackupBody")}</p>`,
-      t("chooseFileExport"),
-      async (password) => {
-        if (password.length < 8) throw t("backupPasswordShort");
-        await invoke("export_backup", { password });
-      },
-    );
-  });
-  $("backup-import").addEventListener("click", () => {
-    passwordModal(
-      t("importBackupTitle"),
-      `<p>${t("importBackupBody")}</p>`,
-      t("chooseFileImport"),
-      async (password) => {
-        if (!password) throw t("passwordRequired");
-        await invoke("import_backup", { password });
-      },
-    );
-  });
-
-  $("timdrama-backup-export").addEventListener("click", () => dramaBackupDialog(false));
-  $("timdrama-backup-import").addEventListener("click", () => dramaBackupDialog(true));
+  // One export format (Tim Drama, HP + PC) and one import entry
+  // that accepts both that and the older desktop backup. Two
+  // look-alike menus used to reject each other's files.
+  $("backup-export").addEventListener("click", () => dramaBackupDialog(false));
+  $("backup-import").addEventListener("click", () => void unifiedBackupImport());
   $("lock-set").addEventListener("click", () => {
     const enabled = snapshot?.lockEnabled ?? false;
     const askNew = (currentPassword: string | null) => {

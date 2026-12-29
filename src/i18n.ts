@@ -408,8 +408,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   exportBackup: { en: "Export backup…", id: "Ekspor backup…" },
   importBackup: { en: "Import backup…", id: "Impor backup…" },
   backupNote: {
-    en: "Backups are encrypted with your password (accounts, VPN profiles, settings). Muse sign-in sessions are <strong>not</strong> included — after importing elsewhere you sign in again.",
-    id: "Backup dienkripsi dengan password-mu (akun, profil VPN, pengaturan). Sesi login Muse <strong>tidak</strong> ikut — setelah impor di tempat lain kamu login lagi.",
+    en: "Password-encrypted backup (accounts + roles, group room + tokens, VPN, session cookies) — one format for phone and PC. Import accepts both Tim Drama backups and older desktop backups. The file equals account keys.",
+    id: "Backup terenkripsi kata sandi (akun + peran, room grup + token, VPN, cookie sesi) — satu format untuk HP dan PC. Impor menerima backup Tim Drama maupun backup PC format lama. File setara kunci akun.",
   },
   setAppLock: { en: "Set app lock…", id: "Atur kunci aplikasi…" },
   changeAppLock: { en: "Change / turn off app lock…", id: "Ubah / matikan kunci aplikasi…" },

@@ -27,6 +27,28 @@ class BackupTest {
     }
 
     @Test
+    fun validateFormatBeforePassword() {
+        val file = BackupCrypto.encrypt("kata-sandi-kuat".toCharArray(), "{}")
+        BackupCrypto.validateFormat(file) // tidak throw
+        val bukan = assertThrows(BackupCrypto.BackupException::class.java) {
+            BackupCrypto.validateFormat("""{"data":"AAAA"}""")
+        }
+        assertTrue(bukan.message!!.contains("bukan backup"))
+        val lama = assertThrows(BackupCrypto.BackupException::class.java) {
+            BackupCrypto.validateFormat(
+                """{"magic":"muse-deck-backup","version":1,"kdf":"argon2id","salt":"AA==","nonce":"AA==","ciphertext":"AA=="}"""
+            )
+        }
+        assertTrue(lama.message!!.contains("format PC lama"))
+        val rusak = assertThrows(BackupCrypto.BackupException::class.java) {
+            BackupCrypto.validateFormat(
+                """{"format":"timdrama-muse-backup","version":1,"kdf":"PBKDF2WithHmacSHA256"}"""
+            )
+        }
+        assertTrue(rusak.message!!.contains("rusak"))
+    }
+
+    @Test
     fun foreignFileRejected() {
         assertThrows(BackupCrypto.BackupException::class.java) {
             BackupCrypto.decrypt("kata-sandi-kuat".toCharArray(), """{"hello":1}""")

@@ -14,6 +14,72 @@ use std::collections::BTreeMap;
 
 pub const BACKUP_MAGIC: &str = "muse-deck-backup";
 
+/// Which backup envelope a file carries. Two formats exist in the
+/// wild: the desktop Argon2 backup ("muse-deck-backup", exported by
+/// older PC builds) and the Tim Drama backup
+/// ("timdrama-muse-backup", exported by Android and current PC).
+/// Import accepts BOTH through one menu entry — picking the wrong
+/// menu used to reject a perfectly good backup. Export writes only
+/// the Tim Drama envelope (cross-platform superset: accounts,
+/// roles, room + tokens, VPN, session cookies).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupKind {
+    Desktop,
+    TimDrama,
+}
+
+impl BackupKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            BackupKind::Desktop => "desktop",
+            BackupKind::TimDrama => "timdrama",
+        }
+    }
+    pub fn label_id(&self) -> &'static str {
+        match self {
+            BackupKind::Desktop => "Backup Muse Deck (format PC lama)",
+            BackupKind::TimDrama => "Backup Tim Drama Muse",
+        }
+    }
+}
+
+/// Sniff the envelope WITHOUT the password, so the UI can validate
+/// the picked file before asking for a password. Error text is
+/// Indonesian and distinguishes "not a backup" from "damaged".
+pub fn detect_backup_kind(text: &str) -> Result<BackupKind, String> {
+    let file: serde_json::Value = serde_json::from_str(text.trim()).map_err(|_| {
+        "File ini bukan backup Tim Drama Muse (isinya bukan format backup yang dikenal). Tidak ada yang diubah.".to_string()
+    })?;
+    if file.get("format").and_then(|v| v.as_str()) == Some(TIMDRAMA_FORMAT) {
+        if file.get("version").and_then(|v| v.as_u64()) != Some(1) {
+            return Err("Versi backup Tim Drama ini tidak didukung aplikasi ini. Perbarui aplikasi lalu coba lagi.".to_string());
+        }
+        if file.get("kdf").and_then(|v| v.as_str()) != Some("PBKDF2WithHmacSHA256")
+            || file.get("salt").and_then(|v| v.as_str()).is_none()
+            || file.get("iv").and_then(|v| v.as_str()).is_none()
+            || file.get("data").and_then(|v| v.as_str()).is_none()
+        {
+            return Err("File backup Tim Drama ini rusak (bagian enkripsinya tidak lengkap). Tidak ada yang diubah.".to_string());
+        }
+        return Ok(BackupKind::TimDrama);
+    }
+    if file.get("magic").and_then(|v| v.as_str()) == Some(BACKUP_MAGIC) {
+        if file.get("version").and_then(|v| v.as_u64()) != Some(1)
+            || file.get("kdf").and_then(|v| v.as_str()) != Some("argon2id")
+        {
+            return Err("Versi backup Muse Deck ini tidak didukung aplikasi ini. Perbarui aplikasi lalu coba lagi.".to_string());
+        }
+        if file.get("salt").and_then(|v| v.as_str()).is_none()
+            || file.get("nonce").and_then(|v| v.as_str()).is_none()
+            || file.get("ciphertext").and_then(|v| v.as_str()).is_none()
+        {
+            return Err("File backup Muse Deck ini rusak (bagian enkripsinya tidak lengkap). Tidak ada yang diubah.".to_string());
+        }
+        return Ok(BackupKind::Desktop);
+    }
+    Err("File ini bukan backup Tim Drama Muse (isinya bukan format backup yang dikenal). Tidak ada yang diubah.".to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupPayload {
@@ -321,33 +387,37 @@ pub fn validate_payload(payload: &mut BackupPayload) -> Result<(), String> {
 pub fn decrypt_backup(text: &str, password: &str) -> Result<BackupPayload, String> {
     use aes_gcm::aead::{Aead, KeyInit};
     let file: BackupFile = serde_json::from_str(text)
-        .map_err(|_| "That file is not a Muse Deck backup.".to_string())?;
+        .map_err(|_| "File ini bukan backup Muse Deck. Kalau ini file timdrama-backup-*.json, impor lewat menu Impor Backup yang sama — aplikasi sekarang menerima kedua format.".to_string())?;
     if file.magic != BACKUP_MAGIC || file.version != 1 || file.kdf != "argon2id" {
         return Err(
-            "That file is not a Muse Deck backup (or is from a newer version).".to_string(),
+            "Versi backup Muse Deck ini tidak didukung aplikasi ini. Perbarui aplikasi lalu coba lagi.".to_string(),
         );
     }
     let b64 = base64::engine::general_purpose::STANDARD;
-    let salt = b64
-        .decode(&file.salt)
-        .map_err(|_| "Backup file is corrupt.".to_string())?;
-    let nonce = b64
-        .decode(&file.nonce)
-        .map_err(|_| "Backup file is corrupt.".to_string())?;
-    let ciphertext = b64
-        .decode(&file.ciphertext)
-        .map_err(|_| "Backup file is corrupt.".to_string())?;
+    let salt = b64.decode(&file.salt).map_err(|_| {
+        "File backup ini rusak (isinya tidak terbaca). Tidak ada yang diubah.".to_string()
+    })?;
+    let nonce = b64.decode(&file.nonce).map_err(|_| {
+        "File backup ini rusak (isinya tidak terbaca). Tidak ada yang diubah.".to_string()
+    })?;
+    let ciphertext = b64.decode(&file.ciphertext).map_err(|_| {
+        "File backup ini rusak (isinya tidak terbaca). Tidak ada yang diubah.".to_string()
+    })?;
     if nonce.len() != 12 || salt.len() < 8 {
-        return Err("Backup file is corrupt.".to_string());
+        return Err(
+            "File backup ini rusak (isinya tidak terbaca). Tidak ada yang diubah.".to_string(),
+        );
     }
     let key = derive_key(password, &salt)?;
     let cipher = aes_gcm::Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
     let plaintext = cipher
         .decrypt(aes_gcm::Nonce::from_slice(&nonce), ciphertext.as_ref())
         .map_err(|_| {
-            "Could not open this backup. The password is wrong or the file is damaged.".to_string()
+            "Backup tidak bisa dibuka: kata sandi salah atau file rusak. Tidak ada yang diubah."
+                .to_string()
         })?;
-    serde_json::from_slice(&plaintext).map_err(|_| "Backup contents are corrupt.".to_string())
+    serde_json::from_slice(&plaintext)
+        .map_err(|_| "Isi backup ini rusak. Tidak ada yang diubah.".to_string())
 }
 
 // ------------------------------------------------- Tim Drama (Android)
@@ -442,15 +512,15 @@ pub fn encrypt_timdrama_backup(
 pub fn decrypt_timdrama_backup(text: &str, password: &str) -> Result<serde_json::Value, String> {
     use aes_gcm::aead::{Aead, KeyInit};
     let file: serde_json::Value = serde_json::from_str(text.trim())
-        .map_err(|_| "That file is not a Tim Drama Muse backup.".to_string())?;
+        .map_err(|_| "File ini bukan backup Tim Drama Muse. Tidak ada yang diubah.".to_string())?;
     if file.get("format").and_then(|v| v.as_str()) != Some(TIMDRAMA_FORMAT) {
-        return Err("That file is not a Tim Drama Muse backup.".to_string());
+        return Err("File ini bukan backup Tim Drama Muse. Tidak ada yang diubah.".to_string());
     }
     if file.get("version").and_then(|v| v.as_u64()) != Some(1) {
-        return Err("That Tim Drama backup version is not supported by this app.".to_string());
+        return Err("Versi backup Tim Drama ini tidak didukung aplikasi ini. Perbarui aplikasi lalu coba lagi.".to_string());
     }
     if file.get("kdf").and_then(|v| v.as_str()) != Some("PBKDF2WithHmacSHA256") {
-        return Err("That file is not a Tim Drama Muse backup.".to_string());
+        return Err("File ini bukan backup Tim Drama Muse. Tidak ada yang diubah.".to_string());
     }
     let iterations = file
         .get("iterations")
@@ -458,31 +528,38 @@ pub fn decrypt_timdrama_backup(text: &str, password: &str) -> Result<serde_json:
         .and_then(|v| u32::try_from(v).ok())
         .unwrap_or(0);
     if !(TIMDRAMA_MIN_ITERATIONS..=TIMDRAMA_MAX_ITERATIONS).contains(&iterations) {
-        return Err("That backup has implausible parameters and was rejected.".to_string());
+        return Err(
+            "Parameter enkripsi backup ini tidak wajar, file ditolak. Tidak ada yang diubah."
+                .to_string(),
+        );
     }
     let b64 = base64::engine::general_purpose::STANDARD;
     let decode = |key: &str| -> Result<Vec<u8>, String> {
-        let raw = file
-            .get(key)
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| "Backup file is corrupt.".to_string())?;
-        b64.decode(raw)
-            .map_err(|_| "Backup file is corrupt.".to_string())
+        let raw = file.get(key).and_then(|v| v.as_str()).ok_or_else(|| {
+            "File backup ini rusak (isinya tidak terbaca). Tidak ada yang diubah.".to_string()
+        })?;
+        b64.decode(raw).map_err(|_| {
+            "File backup ini rusak (isinya tidak terbaca). Tidak ada yang diubah.".to_string()
+        })
     };
     let salt = decode("salt")?;
     let iv = decode("iv")?;
     let data = decode("data")?;
     if salt.len() < 8 || salt.len() > 64 || iv.len() != 12 || data.is_empty() {
-        return Err("Backup file is corrupt.".to_string());
+        return Err(
+            "File backup ini rusak (isinya tidak terbaca). Tidak ada yang diubah.".to_string(),
+        );
     }
     let key = timdrama_derive_key(password, &salt, iterations);
     let cipher = aes_gcm::Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
     let plaintext = cipher
         .decrypt(aes_gcm::Nonce::from_slice(&iv), data.as_ref())
         .map_err(|_| {
-            "Could not open this backup. The password is wrong or the file is damaged.".to_string()
+            "Backup tidak bisa dibuka: kata sandi salah atau file rusak. Tidak ada yang diubah."
+                .to_string()
         })?;
-    serde_json::from_slice(&plaintext).map_err(|_| "Backup contents are corrupt.".to_string())
+    serde_json::from_slice(&plaintext)
+        .map_err(|_| "Isi backup ini rusak. Tidak ada yang diubah.".to_string())
 }
 
 /// `timdrama-backup-YYYYMMDD-HHMM.json` (UTC; Android stamps local
@@ -1411,7 +1488,7 @@ mod tests {
     fn wrong_password_and_corrupt_file_fail_cleanly() {
         let text = encrypt_backup(&payload(), "correct horse battery").unwrap();
         let err = decrypt_backup(&text, "wrong password").unwrap_err();
-        assert!(err.contains("password is wrong"));
+        assert!(err.contains("kata sandi salah"));
         assert!(decrypt_backup("not json", "whatever123").is_err());
         assert!(decrypt_backup("{\"magic\":\"other\"}", "whatever123").is_err());
         // Tampered ciphertext must not decrypt.
@@ -1496,7 +1573,7 @@ mod tests {
     fn timdrama_wrong_password_and_foreign_file() {
         let text = encrypt_timdrama_backup(&timdrama_payload(), "correct horse battery").unwrap();
         let err = decrypt_timdrama_backup(&text, "wrong password").unwrap_err();
-        assert!(err.contains("password is wrong"));
+        assert!(err.contains("kata sandi salah"));
         assert!(decrypt_timdrama_backup("not json", "whatever123").is_err());
         assert!(decrypt_timdrama_backup("{\"format\":\"other\"}", "whatever123").is_err());
         // A desktop Argon2 backup is foreign here, and vice versa.
@@ -1510,6 +1587,34 @@ mod tests {
         let mut envelope: serde_json::Value = serde_json::from_str(&text).unwrap();
         envelope["iterations"] = serde_json::json!(10);
         assert!(decrypt_timdrama_backup(&envelope.to_string(), "correct horse battery").is_err());
+    }
+
+    #[test]
+    fn detect_accepts_both_formats_before_password() {
+        // Fixture format lama client: envelope Tim Drama hasil
+        // ekspor Android/PC (format/version/kdf/iterations/salt/iv/data).
+        let timdrama =
+            encrypt_timdrama_backup(&timdrama_payload(), "correct horse battery").unwrap();
+        assert_eq!(detect_backup_kind(&timdrama).unwrap(), BackupKind::TimDrama);
+        let desktop = encrypt_backup(&payload(), "correct horse battery").unwrap();
+        assert_eq!(detect_backup_kind(&desktop).unwrap(), BackupKind::Desktop);
+        // Bukan backup vs rusak dibedakan, sebelum kata sandi diminta.
+        let err = detect_backup_kind("{\"data\":\"AAAA\"}").unwrap_err();
+        assert!(err.contains("bukan backup"), "{err}");
+        let err = detect_backup_kind("bukan json").unwrap_err();
+        assert!(err.contains("bukan backup"), "{err}");
+        let err = detect_backup_kind(
+            "{\"format\":\"timdrama-muse-backup\",\"version\":1,\"kdf\":\"PBKDF2WithHmacSHA256\"}",
+        )
+        .unwrap_err();
+        assert!(err.contains("rusak"), "{err}");
+        // Roundtrip format ekspor sekarang (Tim Drama) utuh.
+        let back = decrypt_timdrama_backup(&timdrama, "correct horse battery").unwrap();
+        assert_eq!(back, timdrama_payload());
+        let err = decrypt_timdrama_backup(&timdrama, "salah sandi").unwrap_err();
+        assert!(err.contains("kata sandi salah"), "{err}");
+        let err = decrypt_backup(&desktop, "salah sandi").unwrap_err();
+        assert!(err.contains("kata sandi salah"), "{err}");
     }
 
     #[test]
