@@ -37,6 +37,7 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.MuseDeck"
         android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/network_security_config"
         tools:targetApi="35">
 
         <activity

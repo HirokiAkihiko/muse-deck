@@ -710,7 +710,7 @@ class DramaPage(
         c.addView(nameInput)
         val serverInput = input(
             when (type) {
-                "Supabase" -> "URL Supabase, mis. https://xxxx.supabase.co"
+                "Supabase" -> "URL server room, mis. https://xxxx.supabase.co atau http://100.x.x.x:8787"
                 "Cloudflare" -> "URL Worker, mis. https://ruang.domain.workers.dev"
                 else -> "Chat ID grup Telegram (opsional)"
             },

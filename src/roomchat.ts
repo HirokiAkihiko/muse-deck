@@ -1424,14 +1424,44 @@ function esc(s: string) { return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 
 /** Normalize what people actually paste: trailing slash, a copied
  *  /rest/v1 suffix, or a dashboard URL. Returns "" when unusable. */
+/** http polos hanya aman di jaringan yang sudah terenkripsi
+ *  (Tailscale/WireGuard) atau jaringan lokal: localhost, LAN
+ *  privat, CGNAT 100.64/10 (alamat Tailscale), *.ts.net, *.local.
+ *  http ke alamat publik ditolak: token room bisa disadap. */
+export function isPrivateHttpHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
+  if (h === "localhost" || h === "::1" || h.endsWith(".ts.net") ||
+      h.endsWith(".local")) return true;
+  if (/^[a-z0-9-]+$/.test(h)) return true; // nama mesin LAN/Tailscale
+  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  if ([a, b, Number(m[3]), Number(m[4])].some((n) => n > 255)) return false;
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254);
+}
+
 export function normalizeSupabaseUrl(raw: string): string {
   let v = raw.trim().replace(/\/+$/, "");
   v = v.replace(/\/rest\/v1$/, "").replace(/\/+$/, "");
   const dash = v.match(/supabase\.com\/dashboard\/project\/([a-z0-9]+)/i);
   if (dash) return `https://${dash[1]}.supabase.co`;
-  if (/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(v)) return v;
-  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(v)) return v; // local dev / tests
-  return "";
+  if (!v.includes("://")) v = `https://${v}`;
+  let u: URL;
+  try { u = new URL(v); } catch { return ""; }
+  // Userinfo (https://good@evil.example) membuat host asli
+  // evil.example — tolak, jangan kirim token ke sana.
+  if (u.username || u.password || !u.hostname) return "";
+  const host = u.hostname.toLowerCase();
+  if (u.protocol === "https:") {
+    if (!host.includes(".") && host !== "localhost") return "";
+  } else if (u.protocol === "http:") {
+    if (!isPrivateHttpHost(host)) return "";
+  } else return "";
+  // Hanya scheme://host[:port] — path bukan bagian URL server
+  // dan path nyasar merusak semua panggilan RPC.
+  return `${u.protocol}//${u.host.toLowerCase()}`;
 }
 
 /** The secret/service_role key must never enter this app. */
@@ -1509,6 +1539,28 @@ export function isRetryableMediaError(e: unknown): boolean {
 }
 
 async function rpc(store: RoomStore, fn: string, body: Record<string, unknown>) {
+  // Server http privat (Tailscale/LAN): CSP WebView memblokir
+  // fetch http selain localhost, jadi RPC lewat backend Rust
+  // yang memvalidasi ulang URL-nya. https tetap fetch biasa
+  // (jalur proxy aplikasi tidak berubah).
+  if (/^http:\/\//i.test(store.url) &&
+      !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(store.url)) {
+    let status: number, text: string;
+    try {
+      [status, text] = await invoke<[number, string]>("roomchat_rpc", {
+        url: store.url, anon: store.anon, fnName: fn,
+        bodyJson: JSON.stringify(body), timeoutMs: rpcTimeoutMs(fn),
+      });
+    } catch (e) {
+      throw new RpcError(0, t("roomNetFail", { error: String(e instanceof Error ? e.message : e) }));
+    }
+    if (status < 200 || status >= 300) {
+      let detail = text;
+      try { detail = (JSON.parse(text) as { message?: string }).message || text; } catch { /* keep raw */ }
+      throw new RpcError(status, detail.replace(/^roomchat:\s*/, ""));
+    }
+    try { return JSON.parse(text); } catch { return null; }
+  }
   let res: Response;
   let text: string;
   const ctrl = typeof AbortController !== "undefined"

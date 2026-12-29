@@ -27,7 +27,7 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   roomConnPillSaved: { en: "● Supabase saved", id: "● Supabase tersimpan" },
   roomConnPillOff: { en: "○ Supabase not set", id: "○ Supabase belum diisi" },
   roomConnPillBad: { en: "● Connection failed", id: "● Koneksi gagal" },
-  roomBadUrl: { en: "That URL does not look right. Use https://xxxx.supabase.co (Project URL from Supabase → Connect).", id: "URL itu kelihatan salah. Pakai https://xxxx.supabase.co (Project URL dari Supabase → Connect)." },
+  roomBadUrl: { en: "That server URL is not usable. Use https://xxxx.supabase.co, an https:// custom server, or an http:// Tailscale/LAN address (e.g. http://100.x.x.x:8787). Plain http to a public address is refused so the room token cannot be sniffed.", id: "URL server itu tidak bisa dipakai. Pakai https://xxxx.supabase.co, server kustom https://, atau alamat http:// Tailscale/LAN (mis. http://100.x.x.x:8787). http polos ke alamat publik ditolak biar token room tidak disadap." },
   roomBadKey: { en: "That key is empty or too short. Paste the anon / publishable key (sb_publishable_…).", id: "Key itu kosong atau kependekan. Tempel anon / publishable key (sb_publishable_…). " },
   roomSecretKey: { en: "That is a secret / service_role key — never paste it here. Use the anon / publishable key instead.", id: "Itu secret / service_role key — jangan pernah tempel di sini. Pakai anon / publishable key." },
   roomSchemaMissing: { en: "Supabase answered, but the roomchat schema is not installed yet. Run roomchat/supabase/schema.sql in the SQL Editor, then test again.", id: "Supabase menjawab, tapi skema roomchat belum terpasang. Jalankan roomchat/supabase/schema.sql di SQL Editor, lalu tes lagi." },

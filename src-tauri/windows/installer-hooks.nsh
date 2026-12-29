@@ -54,9 +54,16 @@
   FileWrite $0 "      } catch { }$\r$\n"
   FileWrite $0 "    }$\r$\n"
   FileWrite $0 "  }$\r$\n"
-  FileWrite $0 "  if (Wait-Gone 5) { exit 0 }$\r$\n"
+  FileWrite $0 "  if (Wait-Gone 10) { exit 0 }$\r$\n"
+  ; Force-stop only the sidecars. Force-killing muse-deck.exe
+  ; kills WebView2 before it flushes session cookies, and the
+  ; next launch asks every account to sign in again (field
+  ; report after the 0.5.14 update). If the main app is still
+  ; alive here it is hiding in the tray (close-to-tray): fail
+  ; the hook so the installer asks the user to exit it properly
+  ; instead of destroying the sessions it was updating.
   FileWrite $0 "  foreach ($$proc in Get-Targets) {$\r$\n"
-  FileWrite $0 "    Stop-Process -Id $$proc.ProcessId -Force -ErrorAction SilentlyContinue$\r$\n"
+  FileWrite $0 "    if ($$proc.Name -ne 'muse-deck.exe') { Stop-Process -Id $$proc.ProcessId -Force -ErrorAction SilentlyContinue }$\r$\n"
   FileWrite $0 "  }$\r$\n"
   FileWrite $0 "  if (Wait-Gone 5) { exit 0 }$\r$\n"
   FileWrite $0 "  exit 1$\r$\n"
@@ -72,7 +79,7 @@
     Pop $2
     StrCmp $1 "0" muse_deck_close_done
     IfSilent muse_deck_close_silent
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Muse Deck is still running.$\r$\n$\r$\nClose Muse Deck (including its tray icon), then click Retry." IDRETRY muse_deck_close_retry
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Tim Drama Muse masih berjalan (mungkin tersembunyi di tray).$\r$\n$\r$\nKeluar dulu dari ikon tray biar sesi login semua akun tersimpan, lalu klik Retry. Jangan uninstall versi lama." IDRETRY muse_deck_close_retry
     Abort "Setup was cancelled because Muse Deck is still running."
   muse_deck_close_silent:
     DetailPrint "Muse Deck is still running and could not be closed."

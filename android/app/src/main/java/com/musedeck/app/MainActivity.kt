@@ -5235,8 +5235,8 @@ class MainActivity : AppCompatActivity() {
             )
             urlField = field(
                 s(
-                    "Contoh: https://abcd.supabase.co",
-                    "Example: https://abcd.supabase.co"
+                    "Contoh: https://abcd.supabase.co atau http://100.x.x.x:8787",
+                    "Example: https://abcd.supabase.co or http://100.x.x.x:8787"
                 ),
                 setupUrlDraft,
                 android.text.InputType.TYPE_CLASS_TEXT or
@@ -5347,8 +5347,8 @@ class MainActivity : AppCompatActivity() {
             if (url == null) {
                 setStatus(
                     s(
-                        "✗ Supabase URL tidak valid. Contoh yang benar: https://abcd.supabase.co",
-                        "✗ That Supabase URL is not valid. Correct example: https://abcd.supabase.co"
+                        "✗ URL server tidak bisa dipakai. Contoh: https://abcd.supabase.co, https://server-kamu, atau http://100.x.x.x:8787 (Tailscale/LAN). http ke alamat publik ditolak biar token tidak disadap.",
+                        "✗ That server URL is not usable. Example: https://abcd.supabase.co, https://your-server, or http://100.x.x.x:8787 (Tailscale/LAN). Plain http to a public address is refused."
                     ),
                     error = true
                 )

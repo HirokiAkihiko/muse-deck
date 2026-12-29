@@ -128,6 +128,29 @@ class RoomchatTest {
         )
         assertNull(normalizeSupabaseUrl("http://abcd.supabase.co"))
         assertNull(normalizeSupabaseUrl("bukan url"))
+        // Server lokal VPS: https kustom bebas, http hanya
+        // Tailscale/LAN, http publik ditolak.
+        assertEquals(
+            "https://room.contoh.id:8443",
+            normalizeSupabaseUrl("https://room.contoh.id:8443/")
+        )
+        assertEquals(
+            "http://100.101.102.103:8787",
+            normalizeSupabaseUrl("http://100.101.102.103:8787")
+        )
+        assertEquals(
+            "http://vps-client.tail1234.ts.net:8787",
+            normalizeSupabaseUrl("http://vps-client.tail1234.ts.net:8787")
+        )
+        assertEquals(
+            "http://192.168.1.10:8787",
+            normalizeSupabaseUrl("http://192.168.1.10:8787/rest/v1")
+        )
+        assertNull(normalizeSupabaseUrl("http://38.97.60.194:8787"))
+        assertNull(normalizeSupabaseUrl("http://room.contoh.id:8787"))
+        assertNull(
+            normalizeSupabaseUrl("https://abcd.supabase.co@evil.example")
+        )
     }
 
     @Test

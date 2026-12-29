@@ -4639,6 +4639,85 @@ async fn pick_room_save_path(
     }))
 }
 
+/// Roomchat RPC lewat backend untuk server http privat
+/// (Tailscale/LAN): CSP WebView hanya mengizinkan https +
+/// http localhost, jadi fetch() ke http://100.x.x.x:8787
+/// diblokir sebelum keluar. Backend memvalidasi ulang URL
+/// dengan aturan yang sama seperti validator UI — https
+/// bebas, http hanya host privat/Tailscale/LAN — dan hanya
+/// fungsi roomchat_* yang boleh dipanggil.
+fn roomchat_http_host_private(host: &str) -> bool {
+    let h = host.to_lowercase();
+    let h = h.trim_matches(|c| c == '[' || c == ']');
+    if h == "localhost" || h == "::1" || h.ends_with(".ts.net")
+        || h.ends_with(".local") {
+        return true;
+    }
+    if !h.contains('.') && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return true; // nama mesin LAN/Tailscale
+    }
+    let parts: Vec<&str> = h.split('.').collect();
+    if parts.len() != 4 { return false; }
+    let nums: Vec<u16> = match parts.iter().map(|p| p.parse::<u16>()).collect::<Result<_, _>>() {
+        Ok(n) if n.iter().all(|n| *n <= 255) => n,
+        _ => return false,
+    };
+    let (a, b) = (nums[0], nums[1]);
+    a == 127 || a == 10 || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168) || (a == 100 && (64..=127).contains(&b))
+        || (a == 169 && b == 254)
+}
+
+#[tauri::command]
+async fn roomchat_rpc(
+    url: String,
+    anon: String,
+    fn_name: String,
+    body_json: String,
+    timeout_ms: u64,
+) -> Result<(u16, String), String> {
+    if !fn_name.starts_with("roomchat_")
+        || !fn_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err("fungsi RPC tidak diizinkan".into());
+    }
+    let parsed = Url::parse(url.trim_end_matches('/'))
+        .map_err(|_| "URL server tidak valid".to_string())?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL server tidak boleh berisi userinfo".into());
+    }
+    let host = parsed.host_str().ok_or("URL server tanpa host")?;
+    match parsed.scheme() {
+        "https" => {}
+        "http" if roomchat_http_host_private(host) => {}
+        _ => return Err(
+            "http polos ke alamat publik ditolak biar token room tidak disadap".into()),
+    }
+    let endpoint = format!("{}/rest/v1/rpc/{}",
+        url.trim_end_matches('/'), fn_name);
+    tauri::async_runtime::spawn_blocking(move || {
+        let agent = ureq::AgentBuilder::new()
+            .timeout(std::time::Duration::from_millis(timeout_ms.clamp(1_000, 180_000)))
+            .build();
+        let mut req = agent.post(&endpoint)
+            .set("apikey", &anon)
+            .set("Content-Type", "application/json");
+        if !anon.starts_with("sb_") {
+            req = req.set("Authorization", &format!("Bearer {anon}"));
+        }
+        match req.send_string(&body_json) {
+            Ok(res) => {
+                let code = res.status();
+                let text = res.into_string().unwrap_or_default();
+                Ok((code, text))
+            }
+            Err(ureq::Error::Status(code, res)) => {
+                Ok((code, res.into_string().unwrap_or_default()))
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }).await.map_err(|e| e.to_string())?
+}
+
 /// Write a downloaded room attachment to the path parked by
 /// pick_room_save_path. The id is one-time; an unknown or
 /// expired id (cancelled dialog, stale click) writes nothing.
@@ -7174,6 +7253,7 @@ pub fn run() {
             pick_download_dir,
             pick_room_save_path,
             write_room_saved_file,
+            roomchat_rpc,
             set_download_dir,
             set_notification_settings,
             send_notification,

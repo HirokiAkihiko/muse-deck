@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cleartext hanya untuk server roomchat di jaringan yang sudah
+     terenkripsi (Tailscale *.ts.net) atau localhost. Semua host
+     lain tetap https-only; validator URL juga menolak http ke
+     alamat publik. Alamat IP Tailscale (100.x) tidak bisa
+     didaftarkan per-rentang di sini, pakai nama MagicDNS. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">ts.net</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

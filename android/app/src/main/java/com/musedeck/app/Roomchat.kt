@@ -273,13 +273,12 @@ fun normalizeSupabaseUrl(raw: String): String? {
     val host = url.substringAfter("://")
         .substringBefore('/').substringBefore(':')
         .lowercase(Locale.US)
-    if (host.isEmpty() || !host.contains('.') &&
-        host != "localhost"
-    ) {
-        return null
-    }
-    val local = host == "localhost" || host == "127.0.0.1"
-    if (scheme != "https" && !(scheme == "http" && local)) return null
+    if (host.isEmpty()) return null
+    if (scheme == "https") {
+        if (!host.contains('.') && host != "localhost") return null
+    } else if (scheme == "http") {
+        if (!isPrivateHttpHost(host)) return null
+    } else return null
     // Keep only scheme://host[:port] — paths are never part of the
     // project URL and a stray path breaks every RPC call.
     val authority = url.substringAfter("://").substringBefore('/')
@@ -287,6 +286,28 @@ fun normalizeSupabaseUrl(raw: String): String? {
     // real host evil.example — refuse, never send tokens there.
     if (authority.contains('@')) return null
     return "$scheme://$authority"
+}
+
+/**
+ * http polos hanya aman di jaringan yang sudah terenkripsi
+ * (Tailscale/WireGuard) atau jaringan lokal: localhost, LAN
+ * privat, CGNAT 100.64/10 (alamat Tailscale), *.ts.net, *.local.
+ * http ke alamat publik ditolak: token room bisa disadap.
+ */
+fun isPrivateHttpHost(host: String): Boolean {
+    val h = host.lowercase(Locale.US).trim('[', ']')
+    if (h == "localhost" || h == "::1" || h.endsWith(".ts.net") ||
+        h.endsWith(".local")
+    ) return true
+    if (h.matches(Regex("[a-z0-9-]+"))) return true // nama mesin LAN/Tailscale
+    val parts = h.split('.')
+    if (parts.size != 4) return false
+    val nums = parts.map { it.toIntOrNull() ?: return false }
+    if (nums.any { it !in 0..255 }) return false
+    val (a, b) = nums
+    return a == 127 || a == 10 || (a == 172 && b in 16..31) ||
+        (a == 192 && b == 168) || (a == 100 && b in 64..127) ||
+        (a == 169 && b == 254)
 }
 
 /** The secret/service_role key must never enter this app. */
