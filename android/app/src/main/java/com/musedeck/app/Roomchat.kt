@@ -994,6 +994,33 @@ fun toggledMemberRole(role: String): String? =
         else -> null
     }
 
+/** Anggota bernama peran drama aktif — dilindungi dari salah hapus. */
+val DRAMA_ROLE_MEMBER_NAMES = listOf(
+    "Manager", "Naskah", "Produksi", "Audio", "Branding", "Channel"
+)
+
+fun isDramaRoleMemberName(name: String): Boolean =
+    DRAMA_ROLE_MEMBER_NAMES.any { it == name }
+
+/**
+ * Keluarkan anggota (revoke): "blocked" untuk owner/diri sendiri/
+ * sudah revoked, "typed" untuk peran drama aktif (konfirmasi
+ * wajib mengetik nama persis), "plain" untuk anggota bernama
+ * saja. Cermin memberRemoveGuard di PC.
+ */
+fun memberRemoveGuard(
+    name: String,
+    role: String,
+    isSelf: Boolean = false,
+    assignedRole: Boolean = false,
+    revoked: Boolean = false
+): String = when {
+    revoked || isSelf || role.trim().lowercase(Locale.US) == "owner" ->
+        "blocked"
+    isDramaRoleMemberName(name) || assignedRole -> "typed"
+    else -> "plain"
+}
+
 // ---------------- invite files (.txt / .env) ----------------
 // The invite link carries the member token, so it is never
 // rendered on screen any more: copy, save-to-file, or share the

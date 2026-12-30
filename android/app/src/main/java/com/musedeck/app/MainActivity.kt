@@ -9399,6 +9399,76 @@ class MainActivity : AppCompatActivity() {
                         }
                     )
                 }
+                // Keluarkan: selalu terlihat untuk owner (bukan
+                // Advanced), tidak pernah untuk owner/diri sendiri.
+                // Peran drama aktif wajib ketik nama persis.
+                val removeGuard = memberRemoveGuard(
+                    name, role, isSelf = isMe,
+                    assignedRole = dramaRoleLabelFor(name) != null
+                )
+                if (iAmOwner && removeGuard != "blocked") {
+                    card.addView(
+                        fullButton(
+                            s(
+                                "Keluarkan $name dari room",
+                                "Remove $name from room"
+                            ),
+                            dangerButton = true
+                        ) {
+                            if (blockedByOldSchema("remove_member")) {
+                                return@fullButton
+                            }
+                            if (removeGuard == "typed") {
+                                promptDialog(
+                                    s(
+                                        "Keluarkan $name dari room?",
+                                        "Remove $name from the room?"
+                                    ),
+                                    s(
+                                        "$name adalah peran drama aktif. Mengeluarkannya menghentikan balasannya seketika dan link undangannya berhenti bekerja. Pesan lamanya tetap ada di riwayat. Ketik namanya persis untuk konfirmasi.",
+                                        "$name is an active drama role. Removing them stops their replies immediately and their invite link stops working. Their old messages stay in history. Type the name exactly to confirm."
+                                    ),
+                                    s(
+                                        "Ketik $name persis",
+                                        "Type $name exactly"
+                                    ),
+                                    "",
+                                    s(
+                                        "Ya, keluarkan anggota",
+                                        "Yes, remove member"
+                                    )
+                                ) { typed ->
+                                    if (typed.trim() == name) {
+                                        removeMember(room, name)
+                                    } else {
+                                        setStatus(
+                                            s(
+                                                "Pengeluaran dibatalkan — nama yang diketik tidak sama dengan $name. Tidak ada yang dikeluarkan.",
+                                                "Removal cancelled — the typed name did not match $name. Nobody was removed."
+                                            ),
+                                            error = true
+                                        )
+                                    }
+                                }
+                            } else {
+                                confirmDialog(
+                                    s(
+                                        "Keluarkan $name dari room?",
+                                        "Remove $name from the room?"
+                                    ),
+                                    s(
+                                        "$name dikeluarkan dari room dan link undangannya berhenti bekerja. Pesan lamanya tetap ada di riwayat. Mengundang nama yang sama lagi akan mengaktifkannya kembali dengan token baru.",
+                                        "$name is removed from the room and their invite link stops working. Their old messages stay in history. Inviting the same name again reactivates them with a fresh token."
+                                    ),
+                                    s(
+                                        "Ya, keluarkan anggota",
+                                        "Yes, remove member"
+                                    )
+                                ) { removeMember(room, name) }
+                            }
+                        }
+                    )
+                }
                 if (advancedOpen) {
                     card.addView(
                         fullButton(
@@ -9445,38 +9515,6 @@ class MainActivity : AppCompatActivity() {
                                         "Yes, replace token"
                                     )
                                 ) { rotateToken(room, name) }
-                            }
-                        )
-                    }
-                    if (iAmOwner && !isMe && role != "owner") {
-                        card.addView(
-                            fullButton(
-                                s(
-                                    "Hapus $name dari room",
-                                    "Remove $name from room"
-                                ),
-                                dangerButton = true
-                            ) {
-                                if (blockedByOldSchema(
-                                        "remove_member"
-                                    )
-                                ) {
-                                    return@fullButton
-                                }
-                                confirmDialog(
-                                    s(
-                                        "Hapus $name dari room?",
-                                        "Remove $name from the room?"
-                                    ),
-                                    s(
-                                        "$name dikeluarkan dari room dan link undangannya berhenti bekerja. Pesan lamanya tetap ada di riwayat. Mengundang nama yang sama lagi akan mengaktifkannya kembali dengan token baru.",
-                                        "$name is removed from the room and their invite link stops working. Their old messages stay in history. Inviting the same name again reactivates them with a fresh token."
-                                    ),
-                                    s(
-                                        "Ya, hapus anggota",
-                                        "Yes, remove member"
-                                    )
-                                ) { removeMember(room, name) }
                             }
                         )
                     }
@@ -11871,7 +11909,7 @@ class MainActivity : AppCompatActivity() {
         private fun removeMember(room: SavedRoom, name: String) {
             if (blockedByOldSchema("remove_member")) return
             if (!beginBusy()) return
-            setStatus(s("Menghapus $name…", "Removing $name…"))
+            setStatus(s("Mengeluarkan $name…", "Removing $name…"))
             val started = rpcRoom(
                 room,
                 listOf(
@@ -11896,7 +11934,7 @@ class MainActivity : AppCompatActivity() {
                 afterRoomAction(
                     room, code, raw,
                     s(
-                        "✓ $name dihapus dari room.",
+                        "✓ $name dikeluarkan dari room.",
                         "✓ $name removed from the room."
                     )
                 )

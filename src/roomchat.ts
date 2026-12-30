@@ -767,6 +767,27 @@ export function nextMemberRole(role: string): "agent" | "observer" | null {
   return null;
 }
 
+/** Keluarkan anggota (revoke): tombolnya selalu terlihat di kartu
+ *  anggota untuk owner — dulu terkubur di Advanced tertutup,
+ *  terbaca sebagai "tidak ada tombol revoke" di lapangan.
+ *  Owner dan diri sendiri tidak pernah bisa dikeluarkan.
+ *  Anggota bernama peran drama aktif (Manager..Channel) atau
+ *  akun bridge yang sedang duduk dilindungi dari salah hapus:
+ *  konfirmasinya wajib mengetik nama persis. Anggota bernama
+ *  saja (sisa lama) cukup konfirmasi biasa menyebut nama. */
+export function isDramaRoleMemberName(name: string): boolean {
+  return DRAMA_ROLES.some((r) => r.short === name);
+}
+export type MemberRemoveGuard = "blocked" | "typed" | "plain";
+export function memberRemoveGuard(
+  name: string, role: string,
+  opts: { isSelf?: boolean; seated?: boolean; revoked?: boolean } = {},
+): MemberRemoveGuard {
+  if (opts.revoked || opts.isSelf || role === "owner") return "blocked";
+  if (isDramaRoleMemberName(name) || opts.seated) return "typed";
+  return "plain";
+}
+
 export interface ChatExportMessage {
   id: number; from: string; body: string;
   created_at: string; reply_to: number | null;
@@ -2136,11 +2157,11 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
         : seated ? `${roleLabel(m.role)} · ${memberPresenceLabel(m)}`
         : m.name === entry.name ? `${roleLabel(m.role)} · ${t("roomYouHere")}`
         : `${roleLabel(m.role)} · ${memberPresenceLabel(m)}`;
-      // Rename + role flip are everyday owner controls and stay
-      // visible; only link handling (copy/rotate/remove/invite
+      // Rename + role flip + remove are everyday owner controls
+      // and stay visible; only link handling (copy/rotate/invite
       // file) is advanced-only, per the invite-in-Advanced rule.
-      // Burying rename behind the closed Advanced disclosure read
-      // as "no rename button" in the field.
+      // Burying rename/remove behind the closed Advanced
+      // disclosure read as "no such button" in the field.
       const actions: string[] = [];
       if (!m.revoked && (ownerControls || m.name === entry.name)) {
         actions.push(`<button class="mini-btn" type="button" data-member-action="rename" data-member="${esc(m.name)}">${esc(t("roomRenameMember"))}</button>`);
@@ -2149,6 +2170,13 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       if (!m.revoked && ownerControls && flip && m.name !== entry.name) {
         actions.push(`<button class="mini-btn" type="button" data-member-action="role" data-member="${esc(m.name)}">${esc(t(flip === "observer" ? "roomMakeObserver" : "roomMakeAgent"))}</button>`);
       }
+      // Keluarkan: selalu terlihat untuk owner (bukan Advanced),
+      // tidak pernah untuk owner/diri sendiri/sudah revoked.
+      if (ownerControls && memberRemoveGuard(m.name, m.role, {
+        isSelf: m.name === entry.name, revoked: m.revoked,
+      }) !== "blocked") {
+        actions.push(`<button class="mini-btn danger" type="button" data-member-action="remove" data-member="${esc(m.name)}">${esc(t("roomRemoveMember"))}</button>`);
+      }
       if (advOpen && hasLink && !m.revoked) {
         actions.push(`<button class="mini-btn" type="button" data-member-action="copy" data-member="${esc(m.name)}">${esc(t("roomCopyLink"))}</button>`);
         actions.push(`<button class="mini-btn" type="button" data-member-action="invite-txt" data-member="${esc(m.name)}">${esc(t("roomInviteDownloadTxt"))}</button>`);
@@ -2156,9 +2184,6 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       }
       if (advOpen && !m.revoked && (ownerControls || m.name === entry.name)) {
         actions.push(`<button class="mini-btn" type="button" data-member-action="rotate" data-member="${esc(m.name)}">${esc(t("roomRotate"))}</button>`);
-        if (ownerControls && m.name !== entry.name) {
-          actions.push(`<button class="mini-btn danger" type="button" data-member-action="remove" data-member="${esc(m.name)}">${esc(t("roomRemoveMember"))}</button>`);
-        }
       }
       return `<div class="room-member-row${m.revoked ? " revoked" : ""}">` +
         `<span class="room-member-main"><span aria-hidden="true">${memberPresenceMark(presenceOf(m))}</span> ` +
@@ -2724,12 +2749,29 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
         status(t("roomMemberRenamed", { old: name, name: newName }));
         void poll(true);
       } else if (action === "remove") {
+        const member = members.find((m) => m.name === name);
+        const seated = seatedAccounts(entry).some(
+          (a) => bridgeNameFor(entry, a.name, a.id) === name);
+        const guard = memberRemoveGuard(name, member?.role ?? "", {
+          isSelf: name === entry.name, seated,
+          revoked: member?.revoked,
+        });
+        if (guard === "blocked") return;
         const yes = await askModal({
           title: t("roomConfirmRemoveTitle", { name }),
-          body: t("roomConfirmRemoveBody", { name }),
+          body: t(guard === "typed"
+            ? "roomRemoveRoleBody" : "roomConfirmRemoveBody", { name }),
           confirmLabel: t("roomRemoveMember"), danger: true,
+          ...(guard === "typed" ? {
+            inputLabel: t("roomRemoveTypeLabel", { name }),
+            inputValue: "", inputMax: 64,
+          } : {}),
         });
         if (yes === null) return;
+        if (guard === "typed" && yes.trim() !== name) {
+          announce(t("roomRemoveCancelled", { name }));
+          return;
+        }
         await rpc(store, "roomchat_remove_member",
           { ...auth(entry), p_member_name: name });
         delete entry.links[name];
@@ -2737,7 +2779,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
         persist();
         membersSig = "";
         renderAll();
-        status(t("roomMemberRemoved", { name }));
+        announce(t("roomMemberRemoved", { name }));
         void poll(true);
       }
     } catch (e) {

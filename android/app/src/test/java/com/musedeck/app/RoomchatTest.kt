@@ -595,6 +595,34 @@ class RoomchatTest {
     }
 
     @Test
+    fun `remove member guard protects owner and active roles`() {
+        // Anggota bernama saja: konfirmasi biasa.
+        for (name in listOf("Mawar", "Anton", "Juna", "Sulis")) {
+            assertEquals("plain", memberRemoveGuard(name, "agent"))
+            assertFalse(isDramaRoleMemberName(name))
+        }
+        // Peran drama aktif: wajib ketik nama persis.
+        for (name in DRAMA_ROLE_MEMBER_NAMES) {
+            assertEquals("typed", memberRemoveGuard(name, "agent"))
+            assertTrue(isDramaRoleMemberName(name))
+        }
+        assertEquals(
+            "typed",
+            memberRemoveGuard("Mawar", "agent", assignedRole = true)
+        )
+        // Owner, diri sendiri, sudah revoked: tidak bisa.
+        assertEquals("blocked", memberRemoveGuard("Boz", "owner"))
+        assertEquals(
+            "blocked",
+            memberRemoveGuard("Mawar", "agent", isSelf = true)
+        )
+        assertEquals(
+            "blocked",
+            memberRemoveGuard("Mawar", "agent", revoked = true)
+        )
+    }
+
+    @Test
     fun `invite file names and contents`() {
         assertEquals("invite-Sari.txt", inviteFileName("Sari", "txt"))
         assertEquals("invite-bot-1.env", inviteFileName("bot-1", ".env"))
