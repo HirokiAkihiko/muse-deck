@@ -15,7 +15,7 @@ import { getUiLanguage, t } from "./i18n";
 import {
   defaultRoomServer, inviteLinkServerUrl, isAcceptableRoomAnon,
   isSupabaseRoomUrl, resolveImportedRoomServer, retargetInviteLink,
-  roomServerLabel,
+  roomRpcUsesBackend, roomServerLabel,
 } from "./room-server";
 
 export interface RoomEntry {
@@ -1553,12 +1553,13 @@ export function isRetryableMediaError(e: unknown): boolean {
 }
 
 async function rpc(store: RoomStore, fn: string, body: Record<string, unknown>) {
-  // Server http privat (Tailscale/LAN): CSP WebView memblokir
-  // fetch http selain localhost, jadi RPC lewat backend Rust
-  // yang memvalidasi ulang URL-nya. https tetap fetch biasa
-  // (jalur proxy aplikasi tidak berubah).
-  if (/^http:\/\//i.test(store.url) &&
-      !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(store.url)) {
+  // Semua server http (lokal 127.0.0.1, Tailscale, LAN): RPC
+  // lewat backend Rust yang memvalidasi ulang URL-nya. Fetch
+  // WebView ke http loopback memang lolos CSP, tapi server
+  // room lokal tanpa CORS menjawab preflight OPTIONS 501,
+  // jadi tes koneksi selalu "Failed to fetch" (bug 0.5.18).
+  // https tetap fetch biasa (jalur proxy aplikasi tidak berubah).
+  if (roomRpcUsesBackend(store.url)) {
     let status: number, text: string;
     try {
       [status, text] = await invoke<[number, string]>("roomchat_rpc", {

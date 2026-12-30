@@ -9,7 +9,8 @@ import {
   PC_LOCAL_ROOM_URL, TUNNEL_ROOM_URL, LOCAL_ROOM_ANON,
   defaultRoomServer, inviteLinkServerUrl, isAcceptableRoomAnon,
   isSupabaseRoomUrl, resolveImportedRoomServer, retargetInviteLink,
-  roomServerKind, roomServerLabel, roomUrlsNeedServerChoice,
+  roomRpcUsesBackend, roomServerKind, roomServerLabel,
+  roomUrlsNeedServerChoice,
 } from "../src/room-server.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -119,5 +120,19 @@ assert.match(act, /roomServerLabel\(effectiveUrl\(room\)\)/);
 // yang aktif), bukan hardcode Supabase.
 assert.match(act, /effectiveUrl\(room\), effectiveAnon\(room\)/);
 ok("wiring Android: default tunnel, dialog, label, invite efektif");
+
+// Bug 0.5.18: RPC http loopback jatuh ke fetch WebView dan
+// mati di preflight CORS (server lokal tanpa CORS, OPTIONS 501)
+// -> tes koneksi selalu "Failed to fetch". Semua http wajib
+// lewat backend Rust; https tetap fetch biasa.
+assert.ok(roomRpcUsesBackend(PC_LOCAL_ROOM_URL));
+assert.ok(roomRpcUsesBackend("http://localhost:8787"));
+assert.ok(roomRpcUsesBackend("http://100.64.1.2:8787"));
+assert.ok(!roomRpcUsesBackend(TUNNEL_ROOM_URL));
+assert.ok(!roomRpcUsesBackend("https://abcd.supabase.co"));
+const roomchatTs = read("src/roomchat.ts");
+assert.match(roomchatTs, /if \(roomRpcUsesBackend\(store\.url\)\)/);
+assert.ok(!roomchatTs.includes("localhost|127"));
+ok("RPC http termasuk loopback lewat backend Rust, https fetch");
 
 console.log(`\n${passed} passed`);

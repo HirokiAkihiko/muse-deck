@@ -5,6 +5,13 @@ All notable changes to Muse Deck. Release downloads and checksums are on
 
 ## Unreleased
 
+- **Tim Drama PC 0.5.19 — tes koneksi server lokal diperbaiki**:
+  RPC ke server `http://127.0.0.1:8787` sebelumnya jatuh ke
+  fetch WebView dan selalu "Failed to fetch" karena server
+  room lokal tanpa CORS (preflight OPTIONS dijawab 501).
+  Sekarang semua URL http, termasuk loopback, lewat backend
+  Rust yang sama dengan RPC room privat lain.
+
 - **Tim Drama drama18 / PC 0.5.18 — server room lokal jadi
   default**: instalasi baru PC menunjuk server lokal
   `http://127.0.0.1:8787`, Android lewat tunnel HTTPS ke server

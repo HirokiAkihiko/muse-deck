@@ -40,6 +40,20 @@ export function roomServerKind(url: string): RoomServerKind {
   return "kustom";
 }
 
+/**
+ * True bila RPC room harus lewat backend Rust, bukan fetch()
+ * WebView. Semua URL http:// — termasuk loopback 127.0.0.1 —
+ * wajib lewat backend: server room lokal tidak mengirim header
+ * CORS dan menjawab preflight OPTIONS dengan 501, jadi fetch
+ * POST berheader apikey/Content-Type JSON dari WebView selalu
+ * gagal "Failed to fetch" walau CSP mengizinkan loopback.
+ * Backend Rust memvalidasi ulang URL (http hanya host privat)
+ * dan hanya mengizinkan fungsi roomchat_*.
+ */
+export function roomRpcUsesBackend(url: string): boolean {
+  return /^http:\/\//i.test(url.trim());
+}
+
 export function isSupabaseRoomUrl(url: string): boolean {
   return roomServerKind(url) === "supabase";
 }
