@@ -95,7 +95,11 @@ export function roomUrlsNeedServerChoice(urls: Iterable<string>): boolean {
 
 /**
  * Putuskan url/anon hasil import backup atau join link undangan.
- * - URL lokal/tunnel/kustom: dipakai apa adanya, apa pun pilihannya.
+ * - URL tunnel/kustom: dipakai apa adanya, apa pun pilihannya.
+ * - URL lokal di PC: dipakai apa adanya (server di mesin ini).
+ *   URL lokal di Android: dialihkan ke tunnel — loopback di HP
+ *   bukan VPS itu, backup ekspor dari VPS harus bisa dipakai
+ *   di HP tanpa login ulang.
  * - URL Supabase + pilihan lokal: dialihkan ke default lokal/tunnel
  *   (token room tidak berubah, hanya alamat servernya).
  * - URL Supabase + pilihan tetap: dipakai apa adanya.
@@ -109,6 +113,9 @@ export function resolveImportedRoomServer(
 ): { url: string; anon: string } {
   const kind = roomServerKind(url);
   if (kind === "kosong") return defaultRoomServer(platform);
+  if (kind === "lokal" && platform === "android") {
+    return defaultRoomServer(platform);
+  }
   if (kind === "supabase" && useLocal) {
     return defaultRoomServer(platform);
   }

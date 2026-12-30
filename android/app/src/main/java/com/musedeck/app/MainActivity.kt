@@ -3500,20 +3500,25 @@ class MainActivity : AppCompatActivity() {
         )
         var roomsJson = room.optString("roomsJson", "[]")
             .ifBlank { "[]" }
-        if (useLocal) {
-            try {
-                val saved = org.json.JSONArray(roomsJson)
-                for (i in 0 until saved.length()) {
-                    val item = saved.optJSONObject(i) ?: continue
-                    if (isSupabaseRoomUrl(item.optString("url", ""))) {
-                        item.put("url", "")
-                        item.put("anon", "")
-                    }
+        try {
+            val saved = org.json.JSONArray(roomsJson)
+            for (i in 0 until saved.length()) {
+                val item = saved.optJSONObject(i) ?: continue
+                val itemUrl = item.optString("url", "")
+                // Override loopback (alamat VPS) selalu
+                // dibersihkan di HP supaya room ikut tunnel;
+                // override Supabase dibersihkan saat memilih
+                // tunnel. Token room tidak berubah.
+                if (roomServerKind(itemUrl) == RoomServerKind.LOKAL ||
+                    (useLocal && isSupabaseRoomUrl(itemUrl))
+                ) {
+                    item.put("url", "")
+                    item.put("anon", "")
                 }
-                roomsJson = saved.toString()
-            } catch (e: Exception) {
-                // roomsJson rusak: biarkan loader yang menyaring.
             }
+            roomsJson = saved.toString()
+        } catch (e: Exception) {
+            // roomsJson rusak: biarkan loader yang menyaring.
         }
         getSharedPreferences("roomchat", MODE_PRIVATE).edit()
             .putString("url", resolvedUrl)

@@ -711,6 +711,41 @@ fn is_secret_supabase_key(key: &str) -> bool {
     false
 }
 
+/// http polos hanya untuk host privat/lokal (loopback server
+/// room di VPS, LAN, CGNAT/Tailscale, *.ts.net, *.local) —
+/// cermin roomchat_http_host_private di lib.rs dan
+/// isPrivateHttpHost di frontend/Android. http ke alamat
+/// publik tetap ditolak: token room bisa disadap.
+fn is_private_http_host(host: &str) -> bool {
+    let h = host.to_lowercase();
+    let h = h.trim_matches(|c| c == '[' || c == ']');
+    if h == "localhost" || h == "::1" || h.ends_with(".ts.net") || h.ends_with(".local") {
+        return true;
+    }
+    if !h.contains('.') && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return true; // nama mesin LAN/Tailscale
+    }
+    let parts: Vec<&str> = h.split('.').collect();
+    if parts.len() != 4 {
+        return false;
+    }
+    let nums: Vec<u16> = match parts
+        .iter()
+        .map(|p| p.parse::<u16>())
+        .collect::<Result<Vec<u16>, _>>()
+    {
+        Ok(n) if n.iter().all(|n| *n <= 255) => n,
+        _ => return false,
+    };
+    let (a, b) = (nums[0], nums[1]);
+    a == 127
+        || a == 10
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 169 && b == 254)
+}
+
 /// Sanitize the roomchat object into the exact Android shape
 /// {url, anon, draft, aiActivated, roomsJson}. The desktop
 /// frontend store shape {url, anon, rooms:[...]} is also accepted
@@ -729,13 +764,25 @@ pub fn sanitize_timdrama_roomchat(
     };
     let url = get_str("url").trim().to_string();
     if !url.is_empty() {
+        // https bebas; http hanya host privat/lokal. Server room
+        // lokal di VPS beralamat http://127.0.0.1:8787 — backup
+        // yang diekspor dari sana sah dan harus bisa diekspor.
+        // Saat diimpor, HP mengarahkannya ke tunnel dan PC lain
+        // ke server lokalnya (resolveImportedRoomServer).
         let ok = url.len() <= 2_048
             && url::Url::parse(&url).is_ok_and(|u| {
-                u.scheme() == "https" && u.username().is_empty() && u.password().is_none()
+                u.username().is_empty()
+                    && u.password().is_none()
+                    && match u.scheme() {
+                        "https" => u.host_str().is_some(),
+                        "http" => u.host_str().is_some_and(is_private_http_host),
+                        _ => false,
+                    }
             });
         if !ok {
             return Err(
-                "That backup contains an invalid room server URL. Nothing was changed.".to_string(),
+                "URL server room di backup tidak valid. Pakai https, atau http hanya untuk alamat lokal/privat (mis. http://127.0.0.1:8787). Tidak ada yang diubah."
+                    .to_string(),
             );
         }
     }
@@ -1803,6 +1850,43 @@ mod tests {
         assert!(sanitize_timdrama_roomchat(&bad_rooms).is_err());
         let bad_url = serde_json::json!({ "url": "http://example.com", "roomsJson": "[]" });
         assert!(sanitize_timdrama_roomchat(&bad_url).is_err());
+    }
+
+    #[test]
+    fn timdrama_roomchat_accepts_local_http_server() {
+        // Regresi 0.5.20: ekspor dari VPS (server lokal
+        // http://127.0.0.1:8787) ditolak "invalid room server
+        // URL" karena validator hanya menerima https.
+        for url in [
+            "http://127.0.0.1:8787",
+            "http://localhost:8787",
+            "http://100.64.1.2:8787",
+            "http://192.168.1.10:8787",
+            "http://mesin-vps.ts.net:8787",
+            "https://room-ddec65d8.hirokiakihiko.web.id",
+            "https://example.supabase.co",
+        ] {
+            let input = serde_json::json!({
+                "url": url, "anon": "lokal", "roomsJson": "[]"
+            });
+            let (out, _) = sanitize_timdrama_roomchat(&input)
+                .unwrap_or_else(|e| panic!("{url} harus diterima: {e}"));
+            assert_eq!(out["url"], url);
+        }
+        // http publik, userinfo, dan skema lain tetap ditolak,
+        // pesannya bahasa Indonesia.
+        for url in [
+            "http://example.com",
+            "http://8.8.8.8:8787",
+            "https://user:pass@example.supabase.co",
+            "http://127.0.0.1@evil.example",
+            "ftp://127.0.0.1",
+        ] {
+            let input = serde_json::json!({ "url": url, "roomsJson": "[]" });
+            let err = sanitize_timdrama_roomchat(&input).unwrap_err();
+            assert!(err.contains("tidak valid"), "{url}: {err}");
+            assert!(err.contains("Tidak ada yang diubah"), "{url}: {err}");
+        }
     }
 
     #[test]

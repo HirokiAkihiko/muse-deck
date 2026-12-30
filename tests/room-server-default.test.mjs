@@ -64,6 +64,31 @@ assert.deepEqual(
   defaultRoomServer("android"));
 ok("resolusi import backup/join sesuai pilihan");
 
+// Regresi 0.5.20: backup ekspor dari VPS beralamat lokal
+// http://127.0.0.1:8787. Di PC lain tetap diarahkan lokal,
+// di HP dialihkan ke tunnel (loopback HP bukan VPS itu),
+// token tidak berubah. Validator ekspor Rust wajib menerima
+// http host privat dan menolak http publik, pesan Indonesia.
+assert.deepEqual(
+  resolveImportedRoomServer(PC_LOCAL_ROOM_URL, "lokal", true, "pc"),
+  { url: PC_LOCAL_ROOM_URL, anon: "lokal" });
+assert.deepEqual(
+  resolveImportedRoomServer(PC_LOCAL_ROOM_URL, "lokal", true, "android"),
+  { url: TUNNEL_ROOM_URL, anon: "lokal" });
+assert.deepEqual(
+  resolveImportedRoomServer("http://localhost:8787", "lokal", false, "android"),
+  { url: TUNNEL_ROOM_URL, anon: "lokal" });
+const backupRs = read("src-tauri/src/backup.rs");
+assert.match(backupRs, /fn is_private_http_host/);
+assert.match(backupRs, /"http" => u\.host_str\(\)\.is_some_and\(is_private_http_host\)/);
+assert.match(backupRs, /URL server room di backup tidak valid/);
+assert.ok(!backupRs.includes("invalid room server URL"));
+const roomchatKt = read(
+  "android/app/src/main/java/com/musedeck/app/Roomchat.kt");
+assert.match(roomchatKt,
+  /roomServerKind\(url\) == RoomServerKind\.LOKAL ->\s*\n\s*TUNNEL_ROOM_URL to LOCAL_ROOM_ANON/);
+ok("backup lokal VPS: PC tetap lokal, HP ke tunnel, validator Rust privat");
+
 // Invite lama dialihkan token sama; invite baru server aktif.
 const oldLink = "musedeck://room?room=tim-1&name=Manager" +
   "&token=tok-uji&url=https%3A%2F%2Fabcd.supabase.co" +

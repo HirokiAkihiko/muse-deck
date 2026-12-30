@@ -5,6 +5,16 @@ All notable changes to Muse Deck. Release downloads and checksums are on
 
 ## Unreleased
 
+- **Tim Drama drama20 / PC 0.5.21 — ekspor backup dari server
+  lokal diperbaiki**: validator backup sebelumnya hanya
+  menerima URL https, jadi ekspor dari VPS yang server room-nya
+  `http://127.0.0.1:8787` selalu ditolak. Sekarang http host
+  privat/lokal diterima (http publik tetap ditolak, pesan
+  error bahasa Indonesia). Backup beralamat lokal yang diimpor
+  di HP dialihkan ke tunnel server yang sama; di PC tetap
+  diarahkan ke server lokal. Token dan sesi login tidak
+  berubah.
+
 - **Tim Drama drama19 / PC 0.5.20 — undangan peran menjangkau
   server lokal**: link undangan/setup agen tidak lagi membawa
   alamat `127.0.0.1` (poller agen di akun Muse berjalan di

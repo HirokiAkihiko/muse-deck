@@ -378,9 +378,12 @@ fun roomUrlsNeedServerChoice(urls: Iterable<String>): Boolean =
 
 /**
  * Putuskan url/anon hasil import backup atau join link undangan
- * di Android. Lokal/tunnel/kustom dipakai apa adanya; Supabase +
+ * di Android. Tunnel/kustom dipakai apa adanya; Supabase +
  * pilihan lokal dialihkan ke tunnel (token tidak berubah);
  * Supabase + tetap dipakai apa adanya; kosong = default tunnel.
+ * Lokal (127.0.0.1, alamat server di VPS) selalu dialihkan ke
+ * tunnel: loopback di HP bukan VPS itu, backup hasil ekspor
+ * dari VPS harus tetap bisa dipakai di HP tanpa login ulang.
  */
 fun resolveImportedRoomServer(
     url: String,
@@ -388,6 +391,8 @@ fun resolveImportedRoomServer(
     useLocal: Boolean
 ): Pair<String, String> = when {
     roomServerKind(url) == RoomServerKind.KOSONG ->
+        TUNNEL_ROOM_URL to LOCAL_ROOM_ANON
+    roomServerKind(url) == RoomServerKind.LOKAL ->
         TUNNEL_ROOM_URL to LOCAL_ROOM_ANON
     isSupabaseRoomUrl(url) && useLocal ->
         TUNNEL_ROOM_URL to LOCAL_ROOM_ANON

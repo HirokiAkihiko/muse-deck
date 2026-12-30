@@ -988,6 +988,21 @@ class AiActivationTest {
             TUNNEL_ROOM_URL to LOCAL_ROOM_ANON,
             resolveImportedRoomServer("", "", useLocal = true)
         )
+        // Backup ekspor dari VPS beralamat lokal: di HP selalu
+        // dialihkan ke tunnel, apa pun pilihannya.
+        org.junit.Assert.assertEquals(
+            TUNNEL_ROOM_URL to LOCAL_ROOM_ANON,
+            resolveImportedRoomServer(
+                PC_LOCAL_ROOM_URL, LOCAL_ROOM_ANON, useLocal = true
+            )
+        )
+        org.junit.Assert.assertEquals(
+            TUNNEL_ROOM_URL to LOCAL_ROOM_ANON,
+            resolveImportedRoomServer(
+                "http://localhost:8787", LOCAL_ROOM_ANON,
+                useLocal = false
+            )
+        )
     }
 
     @org.junit.Test
