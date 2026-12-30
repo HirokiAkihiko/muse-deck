@@ -35,6 +35,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
@@ -3691,6 +3692,19 @@ class MainActivity : AppCompatActivity() {
         private lateinit var content: LinearLayout
         private var pageScroll: ScrollView? = null
         private var chatScroll: ScrollView? = null
+        // Scroll daftar pesan: stick = pembaca menempel di bawah
+        // (pesan baru ikut turun). pendingInitial = room baru
+        // dibuka, muat pertama wajib mendarat di pesan terbaru
+        // sesudah layout selesai, bukan sebelum. forceBottomOnce
+        // = pesan sendiri baru terkirim. savedChatScrollY =
+        // posisi baca sebelum render ulang penuh, dipulihkan
+        // apa adanya kalau pembaca sedang di atas.
+        private var chatStickToBottom: Boolean = true
+        private var chatPendingInitialScroll: Boolean = true
+        private var chatForceBottomOnce: Boolean = false
+        private var savedChatScrollY: Int = 0
+        private var chatRebuilding: Boolean = false
+        private var jumpToBottomButton: Button? = null
         // Detail screen: "chat" (group-chat bubbles + sticky
         // composer) or "manage" (members/tasks/export/settings).
         private var detailPanel: String = "chat"
@@ -3893,7 +3907,14 @@ class MainActivity : AppCompatActivity() {
          */
         fun onKeyboardShown() {
             val scroll = chatScroll ?: return
-            scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+            // Hanya pembaca yang menempel di bawah yang ikut
+            // turun; yang sedang membaca riwayat di atas tidak
+            // ditarik ke bawah cuma karena keyboard naik.
+            if (chatStickToBottom) {
+                applyChatScrollAfterLayout(scroll, true, 0)
+            } else {
+                updateJumpToBottomButton(scroll)
+            }
         }
 
         fun onTabHidden() {
@@ -4946,6 +4967,10 @@ class MainActivity : AppCompatActivity() {
 
         private fun render(scrollTop: Boolean = false) {
             captureDrafts()
+            // Posisi baca chat dipertahankan melewati render
+            // ulang penuh (balas pesan, kembali dari kelola).
+            chatScroll?.let { savedChatScrollY = it.scrollY }
+            chatRebuilding = false
             // Drop stale refs before rebuilding.
             urlField = null; keyField = null
             createTitleField = null; createNameField = null
@@ -4958,6 +4983,7 @@ class MainActivity : AppCompatActivity() {
             mediaProgressView = null
             membersBox = null; tasksBox = null
             chatScroll = null; pageScroll = null
+            jumpToBottomButton = null
             typingView = null
             rootBox.removeAllViews()
             val room = currentRoom()
@@ -5001,6 +5027,11 @@ class MainActivity : AppCompatActivity() {
             replyToFrom = ""
             replyToExcerpt = ""
             messagesSig = ""
+            // Room baru dibuka: mendarat di pesan terbaru.
+            chatStickToBottom = true
+            chatPendingInitialScroll = true
+            chatForceBottomOnce = false
+            savedChatScrollY = 0
             pendingMediaList.clear()
             mediaProgress = ""
             detailLoaded = false
@@ -7309,6 +7340,83 @@ class MainActivity : AppCompatActivity() {
             content.addView(box)
         }
 
+        private fun chatNearBottomNow(scroll: ScrollView): Boolean {
+            val child = scroll.getChildAt(0) ?: return true
+            if (scroll.height <= 0 || child.height <= 0) return true
+            return chatNearBottom(
+                scroll.scrollY, scroll.height, child.height, dp(160)
+            )
+        }
+
+        private fun updateJumpToBottomButton(scroll: ScrollView) {
+            val button = jumpToBottomButton ?: return
+            val child = scroll.getChildAt(0)
+            val show = child != null && scroll.height > 0 &&
+                chatShowJumpToBottom(
+                    scroll.scrollY, scroll.height, child.height,
+                    dp(160)
+                )
+            button.visibility =
+                if (show) View.VISIBLE else View.GONE
+        }
+
+        /**
+         * Terapkan posisi scroll SESUDAH layout daftar pesan
+         * selesai. Bug lama: fullScroll diposting sebelum 200
+         * bubble terukur, jadi mendarat di tengah riwayat.
+         * Global-layout listener menunggu ukuran final, lalu
+         * satu frame lagi untuk resize susulan (media/progres).
+         */
+        private fun applyChatScrollAfterLayout(
+            scroll: ScrollView,
+            stickToBottom: Boolean,
+            restoreScrollY: Int
+        ) {
+            val apply = {
+                chatRebuilding = false
+                if (chatScroll === scroll) {
+                    val child = scroll.getChildAt(0)
+                    if (child != null && scroll.height > 0) {
+                        scroll.scrollTo(
+                            0,
+                            chatRestoredScrollY(
+                                restoreScrollY, scroll.height,
+                                child.height, stickToBottom
+                            )
+                        )
+                    }
+                    updateJumpToBottomButton(scroll)
+                }
+            }
+            val child = scroll.getChildAt(0)
+            if (scroll.height > 0 && child != null &&
+                child.height > 0 && !scroll.isLayoutRequested &&
+                !child.isLayoutRequested
+            ) {
+                scroll.post { apply() }
+            } else {
+                val observer = scroll.viewTreeObserver
+                observer.addOnGlobalLayoutListener(
+                    object : ViewTreeObserver.OnGlobalLayoutListener {
+                        override fun onGlobalLayout() {
+                            if (observer.isAlive) {
+                                observer
+                                    .removeOnGlobalLayoutListener(this)
+                            }
+                            apply()
+                            scroll.postOnAnimation {
+                                if (stickToBottom &&
+                                    chatStickToBottom
+                                ) {
+                                    apply()
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+        }
+
         private fun renderChat(room: SavedRoom) {
             // --- header bar ---
             val header = LinearLayout(this@MainActivity).apply {
@@ -7470,15 +7578,86 @@ class MainActivity : AppCompatActivity() {
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     )
                 )
+            }
+            chatScroll = scroll
+            // Pembaca yang menggulir ke atas melepas tempelan
+            // bawah; rebuild daftar tidak boleh mengubahnya.
+            scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+                if (!chatRebuilding) {
+                    chatStickToBottom = chatNearBottomNow(scroll)
+                    savedChatScrollY = scrollY
+                }
+                updateJumpToBottomButton(scroll)
+            }
+            // Tinggi isi berubah sesudah layout (media termuat,
+            // progres mengembang): yang menempel di bawah tetap
+            // di bawah, yang membaca di atas tidak digeser.
+            scroll.addOnLayoutChangeListener {
+                    _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+                if (bottom - top != oldBottom - oldTop &&
+                    chatStickToBottom && !chatRebuilding
+                ) {
+                    applyChatScrollAfterLayout(scroll, true, 0)
+                } else {
+                    updateJumpToBottomButton(scroll)
+                }
+            }
+            messagesBox?.addOnLayoutChangeListener {
+                    _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+                if (bottom - top != oldBottom - oldTop &&
+                    chatStickToBottom && !chatRebuilding
+                ) {
+                    applyChatScrollAfterLayout(scroll, true, 0)
+                } else {
+                    updateJumpToBottomButton(scroll)
+                }
+            }
+            val jumpButton = Button(this@MainActivity).apply {
+                text = s("↓ Pesan terbaru", "↓ Latest messages")
+                contentDescription = s(
+                    "Lompat ke pesan terbaru",
+                    "Jump to latest messages"
+                )
+                isAllCaps = false
+                textSize = 14f
+                setTextColor(Color.WHITE)
+                background = roundedBg(
+                    Color.parseColor("#7C3AED"), 20
+                )
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                visibility = View.GONE
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM or Gravity.END
+                ).apply {
+                    marginEnd = dp(14)
+                    bottomMargin = dp(14)
+                }
+                setOnClickListener {
+                    chatStickToBottom = true
+                    chatPendingInitialScroll = false
+                    visibility = View.GONE
+                    applyChatScrollAfterLayout(scroll, true, 0)
+                }
+            }
+            jumpToBottomButton = jumpButton
+            val chatFrame = FrameLayout(this@MainActivity).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
                 )
+                addView(
+                    scroll,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+                addView(jumpButton)
             }
-            chatScroll = scroll
-            content.addView(scroll)
+            content.addView(chatFrame)
             messagesSig = ""
             renderMessages(room)
-            scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
 
             // --- composer block (sticky bottom) ---
             val composerBox = LinearLayout(this@MainActivity).apply {
@@ -8666,17 +8845,38 @@ class MainActivity : AppCompatActivity() {
                         (parseMediaMeta(it.optJSONObject("media"))
                             ?.id ?: "")
                 }
-            if (sig == messagesSig && box.childCount > 0) return
-            // Stick to bottom only if the reader already is there
-            // (or first load), never yank them from history.
+            if (sig == messagesSig && box.childCount > 0) {
+                // Pesan sendiri bisa sudah tampil lewat polling
+                // sebelum callback kirim; tetap lompat ke bawah.
+                if (chatForceBottomOnce) {
+                    chatForceBottomOnce = false
+                    chatStickToBottom = true
+                    chatScroll?.let {
+                        applyChatScrollAfterLayout(it, true, 0)
+                    }
+                }
+                return
+            }
+            // Menempel ke bawah hanya untuk muat pertama, pesan
+            // sendiri, atau pembaca yang memang sudah di bawah.
+            // Pembaca riwayat di atas tidak pernah ditarik turun.
             val scroll = chatScroll
-            val nearBottom = scroll == null || run {
-                val child = scroll.getChildAt(0)
-                child == null ||
-                    scroll.scrollY + scroll.height >=
-                    child.height - dp(160)
+            val wasNearBottom =
+                scroll == null || chatNearBottomNow(scroll)
+            val stick = chatShouldStickToBottom(
+                chatPendingInitialScroll,
+                chatForceBottomOnce,
+                wasNearBottom
+            )
+            // Scroll hasil render ulang penuh mulai dari 0;
+            // posisi baca aslinya ada di simpanan.
+            val previousScrollY = when {
+                scroll == null -> savedChatScrollY
+                scroll.scrollY > 0 -> scroll.scrollY
+                else -> savedChatScrollY
             }
             messagesSig = sig
+            chatRebuilding = true
             box.removeAllViews()
             if (messages.isEmpty()) {
                 box.addView(
@@ -8694,6 +8894,10 @@ class MainActivity : AppCompatActivity() {
                         }
                     ).apply { gravity = Gravity.CENTER }
                 )
+                chatRebuilding = false
+                if (scroll != null) {
+                    updateJumpToBottomButton(scroll)
+                }
                 return
             }
             var lastDay = ""
@@ -8933,8 +9137,17 @@ class MainActivity : AppCompatActivity() {
                 }
                 box.addView(row)
             }
-            if (nearBottom && scroll != null) {
-                scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+            // Pesan pertama yang benar-benar tampil menghabiskan
+            // muat-awal; sesudah itu posisi pembaca yang menang.
+            chatPendingInitialScroll = false
+            chatForceBottomOnce = false
+            chatStickToBottom = stick
+            if (scroll != null) {
+                applyChatScrollAfterLayout(
+                    scroll, stick, previousScrollY
+                )
+            } else {
+                chatRebuilding = false
             }
             updateTypingLine()
         }
@@ -9531,6 +9744,10 @@ class MainActivity : AppCompatActivity() {
                     replyToId = 0L
                     replyToFrom = ""
                     replyToExcerpt = ""
+                    // Pesan sendiri: lompat ke bawah sekali
+                    // supaya yang baru terkirim terlihat.
+                    chatForceBottomOnce = true
+                    chatStickToBottom = true
                     persistAll()
                     trackAiMentions(room, text)
                     afterRoomAction(

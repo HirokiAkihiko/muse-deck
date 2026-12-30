@@ -1767,3 +1767,62 @@ fun aiActivationStatus(
         else -> AiActivation.NOT_ACTIVATED
     }
 }
+
+/**
+ * Kebijakan scroll daftar pesan room (murni, tanpa view).
+ *
+ * Bug drama20: masuk room kadang terlempar ke pesan lama.
+ * Penyebabnya scroll-to-bottom diposting sebelum layout daftar
+ * pesan selesai, dan rebuild bubble meruntuhkan posisi baca.
+ * Aturannya sekarang eksplisit dan dites:
+ * - muat pertama / kirim pesan sendiri: selalu ke pesan terbaru;
+ * - pesan baru masuk saat pembaca sudah dekat bawah: ikut turun;
+ * - pembaca sedang di atas: posisi dipertahankan, tombol
+ *   lompat-ke-bawah yang muncul, bukan posisinya yang ditarik.
+ */
+fun chatDistanceFromBottom(
+    scrollY: Int,
+    viewportHeight: Int,
+    contentHeight: Int
+): Int = (contentHeight - (scrollY + viewportHeight))
+    .coerceAtLeast(0)
+
+fun chatNearBottom(
+    scrollY: Int,
+    viewportHeight: Int,
+    contentHeight: Int,
+    thresholdPx: Int
+): Boolean = chatDistanceFromBottom(
+    scrollY, viewportHeight, contentHeight
+) <= thresholdPx
+
+fun chatShouldStickToBottom(
+    pendingInitialScroll: Boolean,
+    forceBottomOnce: Boolean,
+    wasNearBottom: Boolean
+): Boolean = pendingInitialScroll || forceBottomOnce || wasNearBottom
+
+fun chatShowJumpToBottom(
+    scrollY: Int,
+    viewportHeight: Int,
+    contentHeight: Int,
+    thresholdPx: Int
+): Boolean = chatDistanceFromBottom(
+    scrollY, viewportHeight, contentHeight
+) > thresholdPx
+
+/**
+ * Posisi scroll sesudah daftar pesan dibangun ulang: menempel
+ * ke bawah bila stick, selain itu posisi baca sebelumnya
+ * dipertahankan (dijepit ke rentang yang sah).
+ */
+fun chatRestoredScrollY(
+    previousScrollY: Int,
+    viewportHeight: Int,
+    contentHeight: Int,
+    stickToBottom: Boolean
+): Int {
+    val maxY = (contentHeight - viewportHeight).coerceAtLeast(0)
+    return if (stickToBottom) maxY
+    else previousScrollY.coerceIn(0, maxY)
+}
