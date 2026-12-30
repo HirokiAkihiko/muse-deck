@@ -150,3 +150,102 @@ object BackupCrypto {
         }
     }
 }
+
+/**
+ * Sanitasi prefs dari payload backup sebelum masuk
+ * SharedPreferences. JSON tidak membedakan Int dan Long:
+ * angka kecil (mis. episode_updated_at = 0 dari export PC yang
+ * papan episodenya belum disentuh) terbaca org.json sebagai
+ * Integer, lalu getter getLong Android meledak
+ * ClassCastException setiap aplikasi dibuka (tab Drama
+ * membaca episode_updated_at saat startup) — force close
+ * permanen sesudah import. Di sini tipe tiap kunci yang
+ * dikenal dipaksa ke tipe yang dibaca aplikasi; kunci tak
+ * dikenal dipertahankan apa adanya kecuali Int yang selalu
+ * dinaikkan ke Long (tidak ada pembaca getInt di aplikasi)
+ * dan array/objek yang dijadikan teks (tidak ada pembaca
+ * getStringSet; teks tidak bisa meledakkan getter mana pun).
+ * Nilai yang tidak bisa dipaksa dibuang, bukan ditebak.
+ */
+object BackupPrefs {
+    private val LONG_KEYS = setOf(
+        "episode_updated_at", "lastUpdateCheckMs"
+    )
+    private val BOOLEAN_KEYS = setOf(
+        "onboardingTourDone", "updateAutoCheck",
+        "updateNotifyEnabled", "notifyVpnEvents",
+        "notifyDownloads", "notifySound", "notifyAgentEvents",
+        "vpnDesiredOn", "rooms_migrated", "monitor_mode"
+    )
+    private val STRING_KEYS = setOf(
+        "accounts", "activeAccountId", "profiles",
+        "selectedProfileId", "accountFolders", "projects",
+        "uiLanguage", "isolationTzMode", "isolationTzCustom",
+        "isolationLangMode", "isolationLangCustom", "hubSort",
+        "whatsNewSeenVersion", "skippedUpdateVersion",
+        "lastKnownUpdateVersion", "downloadTreeUri",
+        "activityLog", "recentDownloads", "autoApproveLog",
+        "role_assignments", "episode_title", "episode_stages",
+        "broadcast_target", "broadcast_draft",
+        "broadcast_history", "series_bible", "talk_type",
+        "talk_name", "talk_server", "talk_status", "talk_token"
+    )
+
+    /** JSONObject prefs -> peta siap tulis (String/Long/Boolean/Double). */
+    fun sanitize(obj: JSONObject): Map<String, Any> {
+        val out = LinkedHashMap<String, Any>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = obj.opt(key)
+            if (value == null || value == JSONObject.NULL) continue
+            val coerced: Any? = when {
+                key in LONG_KEYS -> when (value) {
+                    is Number -> value.toLong()
+                    is String -> value.trim().toLongOrNull()
+                    else -> null
+                }
+                key in BOOLEAN_KEYS -> when (value) {
+                    is Boolean -> value
+                    is String -> when (value.trim().lowercase()) {
+                        "true" -> true
+                        "false" -> false
+                        else -> null
+                    }
+                    is Number -> value.toDouble() != 0.0
+                    else -> null
+                }
+                key in STRING_KEYS -> when (value) {
+                    is String -> value
+                    is Number, is Boolean -> value.toString()
+                    is org.json.JSONArray -> {
+                        // broadcast_history gaya lama bisa berupa
+                        // array baris; gabung newline seperti
+                        // format Android. Array lain: teks JSON.
+                        val items = (0 until value.length()).map {
+                            value.opt(it)
+                        }
+                        if (key == "broadcast_history" &&
+                            items.all { it is String }
+                        ) {
+                            items.joinToString("\n")
+                        } else {
+                            value.toString()
+                        }
+                    }
+                    is JSONObject -> value.toString()
+                    else -> null
+                }
+                else -> when (value) {
+                    is String, is Boolean -> value
+                    is Int, is Long -> (value as Number).toLong()
+                    is Double -> value
+                    is org.json.JSONArray -> value.toString()
+                    else -> null
+                }
+            }
+            if (coerced != null) out[key] = coerced
+        }
+        return out
+    }
+}

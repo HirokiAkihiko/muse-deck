@@ -134,7 +134,7 @@ class DramaPage(
     private val stages = EPISODE_STAGES
 
     private fun roleAssignments(): JSONObject = try {
-        JSONObject(prefs.getString("role_assignments", "{}") ?: "{}")
+        JSONObject(prefs.safeString("role_assignments", "{}") ?: "{}")
     } catch (_: Exception) {
         JSONObject()
     }
@@ -182,7 +182,7 @@ class DramaPage(
                 "roomchat", Context.MODE_PRIVATE
             )
             val obj = JSONObject(
-                roomPrefs.getString("ai_activated", "{}") ?: "{}"
+                roomPrefs.safeString("ai_activated", "{}") ?: "{}"
             )
             val keys = mutableListOf<String>()
             val it = obj.keys()
@@ -242,7 +242,7 @@ class DramaPage(
     }
 
     private fun stageStates(): JSONObject = try {
-        JSONObject(prefs.getString("episode_stages", "{}") ?: "{}")
+        JSONObject(prefs.safeString("episode_stages", "{}") ?: "{}")
     } catch (_: Exception) {
         JSONObject()
     }
@@ -505,13 +505,13 @@ class DramaPage(
         c.addView(sectionTitle("📊 Progres Episode"))
         val titleInput = input(
             "Judul episode, mis. Episode 1 — Surat Terakhir",
-            prefs.getString("episode_title", "") ?: ""
+            prefs.safeString("episode_title", "") ?: ""
         )
         c.addView(titleInput)
         val statesJson = stageStates()
         val states = stages.associateWith { statesJson.optInt(it, 0) }
         val progress = episodeProgress(states)
-        val updatedAt = prefs.getLong("episode_updated_at", 0L)
+        val updatedAt = prefs.safeLong("episode_updated_at", 0L)
         val updatedLabel = if (updatedAt > 0L) {
             " · diperbarui " + SimpleDateFormat(
                 "d MMM HH:mm", Locale("id", "ID")
@@ -621,7 +621,7 @@ class DramaPage(
     private fun broadcastCard(): View {
         val c = card()
         c.addView(sectionTitle("📣 Broadcast ke Tim"))
-        val target = prefs.getString("broadcast_target", "Semua peran")
+        val target = prefs.safeString("broadcast_target", "Semua peran")
             ?: "Semua peran"
         val targets = listOf("Semua peran") + roles.map { it.title }
         c.addView(
@@ -634,7 +634,7 @@ class DramaPage(
         )
         val input = input(
             "Tulis brief / perintah untuk tim…",
-            prefs.getString("broadcast_draft", "") ?: "",
+            prefs.safeString("broadcast_draft", "") ?: "",
             multiLine = true
         )
         c.addView(input)
@@ -658,7 +658,7 @@ class DramaPage(
                 }
             )
         )
-        val history = prefs.getString("broadcast_history", "") ?: ""
+        val history = prefs.safeString("broadcast_history", "") ?: ""
         if (history.isNotBlank()) {
             c.addView(text("Riwayat broadcast lokal:\n$history", 12f, color = MUTED))
         }
@@ -689,7 +689,7 @@ class DramaPage(
                 13f, color = MUTED
             )
         )
-        val type = prefs.getString("talk_type", "Telegram") ?: "Telegram"
+        val type = prefs.safeString("talk_type", "Telegram") ?: "Telegram"
         c.addView(
             row(
                 *listOf("Supabase", "Cloudflare", "Telegram").map { option ->
@@ -705,7 +705,7 @@ class DramaPage(
         )
         val nameInput = input(
             "Nama kamu / nama ruang tim",
-            prefs.getString("talk_name", "") ?: ""
+            prefs.safeString("talk_name", "") ?: ""
         )
         c.addView(nameInput)
         val serverInput = input(
@@ -714,12 +714,12 @@ class DramaPage(
                 "Cloudflare" -> "URL Worker, mis. https://ruang.domain.workers.dev"
                 else -> "Chat ID grup Telegram (opsional)"
             },
-            prefs.getString("talk_server", "") ?: ""
+            prefs.safeString("talk_server", "") ?: ""
         )
         c.addView(serverInput)
         var tokenInput: EditText? = null
         if (type == "Telegram") {
-            val saved = prefs.getString("talk_token_enc", "") ?: ""
+            val saved = prefs.safeString("talk_token_enc", "") ?: ""
             tokenInput = input(
                 if (saved.isNotBlank()) {
                     "Token bot tersimpan terenkripsi — isi untuk mengganti"
@@ -738,7 +738,7 @@ class DramaPage(
                 )
             )
         }
-        val status = prefs.getString("talk_status", "") ?: ""
+        val status = prefs.safeString("talk_status", "") ?: ""
         if (status.isNotBlank()) {
             c.addView(text(status, 13f, color = CYAN))
         }
@@ -793,7 +793,7 @@ class DramaPage(
                     null
                 }
             else -> {
-                val saved = prefs.getString("talk_token_enc", "") ?: ""
+                val saved = prefs.safeString("talk_token_enc", "") ?: ""
                 when {
                     token.isBlank() && saved.isBlank() ->
                         "Isi token bot dari BotFather dulu."
@@ -821,7 +821,7 @@ class DramaPage(
         )
         val input = input(
             "Tulis series bible di sini…",
-            prefs.getString("series_bible", "") ?: "",
+            prefs.safeString("series_bible", "") ?: "",
             multiLine = true
         )
         input.minHeight = dp(180)

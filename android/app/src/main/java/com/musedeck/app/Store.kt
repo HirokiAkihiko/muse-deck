@@ -1,6 +1,7 @@
 package com.musedeck.app
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import org.json.JSONArray
@@ -10,6 +11,52 @@ import java.security.KeyStore
 import java.util.UUID
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+
+/**
+ * Pembaca prefs tahan tipe salah. Getter bawaan
+ * SharedPreferences melempar ClassCastException bila tipe
+ * tersimpan beda dari yang diminta — dan backup dari PC bisa
+ * menyimpan angka kecil sebagai Int padahal pembacanya
+ * getLong (episode_updated_at), yang membuat aplikasi force
+ * close setiap dibuka sesudah import. Pembaca ini memeriksa
+ * tipe tersimpan dan memaksa seperlunya, jadi data yang sudah
+ * terlanjur terimpor pun sembuh tanpa hapus data aplikasi.
+ */
+internal fun SharedPreferences.safeString(
+    key: String,
+    defValue: String?
+): String? = when (val value = all[key]) {
+    null -> defValue
+    is String -> value
+    is Number, is Boolean -> value.toString()
+    is Set<*> -> value.joinToString("\n") { it.toString() }
+    else -> defValue
+}
+
+internal fun SharedPreferences.safeBoolean(
+    key: String,
+    defValue: Boolean
+): Boolean = when (val value = all[key]) {
+    null -> defValue
+    is Boolean -> value
+    is String -> when (value.trim().lowercase()) {
+        "true" -> true
+        "false" -> false
+        else -> defValue
+    }
+    is Number -> value.toDouble() != 0.0
+    else -> defValue
+}
+
+internal fun SharedPreferences.safeLong(
+    key: String,
+    defValue: Long
+): Long = when (val value = all[key]) {
+    null -> defValue
+    is Number -> value.toLong()
+    is String -> value.trim().toLongOrNull() ?: defValue
+    else -> defValue
+}
 
 /**
  * Akun Muse di aplikasi ini. [email] hanya untuk autofill field email
@@ -57,7 +104,7 @@ class Store(context: Context) {
 
     // ---------- akun ----------
     fun loadAccounts(): MutableList<Account> {
-        val raw = prefs.getString(KEY_ACCOUNTS, null) ?: return mutableListOf()
+        val raw = prefs.safeString(KEY_ACCOUNTS, null) ?: return mutableListOf()
         return try {
             val arr = JSONArray(raw)
             // Satu entri rusak dilewati, bukan membuang semua akun:
@@ -149,7 +196,7 @@ class Store(context: Context) {
     }
 
     var activeAccountId: String?
-        get() = prefs.getString(KEY_ACTIVE_ACCOUNT, null)
+        get() = prefs.safeString(KEY_ACTIVE_ACCOUNT, null)
         set(value) { prefs.edit().putString(KEY_ACTIVE_ACCOUNT, value).commit() }
 
     // ---------- cookie sesi impor (terenkripsi per akun) ----------
@@ -219,7 +266,7 @@ class Store(context: Context) {
 
     // ---------- profil VPN ----------
     fun loadProfiles(): MutableList<VpnProfile> {
-        val raw = prefs.getString(KEY_PROFILES, null) ?: return mutableListOf()
+        val raw = prefs.safeString(KEY_PROFILES, null) ?: return mutableListOf()
         return try {
             val arr = JSONArray(raw)
             val result = mutableListOf<VpnProfile>()
@@ -297,16 +344,16 @@ class Store(context: Context) {
     }
 
     var selectedProfileId: String?
-        get() = prefs.getString(KEY_SELECTED_PROFILE, null)
+        get() = prefs.safeString(KEY_SELECTED_PROFILE, null)
         set(value) { prefs.edit().putString(KEY_SELECTED_PROFILE, value).commit() }
 
     // ---------- privacy isolation ----------
     var isolation: IsolationSettings
         get() = IsolationSettings(
-            tzMode = parseMode(prefs.getString(KEY_TZ_MODE, null)),
-            tzCustom = prefs.getString(KEY_TZ_CUSTOM, null) ?: "Asia/Singapore",
-            langMode = parseMode(prefs.getString(KEY_LANG_MODE, null)),
-            langCustom = prefs.getString(KEY_LANG_CUSTOM, null) ?: "en-SG"
+            tzMode = parseMode(prefs.safeString(KEY_TZ_MODE, null)),
+            tzCustom = prefs.safeString(KEY_TZ_CUSTOM, null) ?: "Asia/Singapore",
+            langMode = parseMode(prefs.safeString(KEY_LANG_MODE, null)),
+            langCustom = prefs.safeString(KEY_LANG_CUSTOM, null) ?: "en-SG"
         )
         set(value) {
             prefs.edit()
@@ -328,7 +375,7 @@ class Store(context: Context) {
     ): StoredMediaDecision? =
         parseMediaPermissionEntry(
             mediaPermissionKey(accountId, host, kind),
-            prefs.getString(mediaPermissionKey(accountId, host, kind), null)
+            prefs.safeString(mediaPermissionKey(accountId, host, kind), null)
         )?.decision
 
     fun saveMediaDecision(
@@ -368,12 +415,12 @@ class Store(context: Context) {
     // Bahasa tampilan aplikasi saja; TERPISAH dari bahasa halaman
     // privacy isolation di atas. Null = belum memilih (default sistem).
     var uiLanguageRaw: String?
-        get() = prefs.getString(KEY_UI_LANGUAGE, null)
+        get() = prefs.safeString(KEY_UI_LANGUAGE, null)
         set(value) { prefs.edit().putString(KEY_UI_LANGUAGE, value).commit() }
 
     /** Tour selesai atau dilewati; tidak ditampilkan paksa lagi. */
     var onboardingTourDone: Boolean
-        get() = prefs.getBoolean(KEY_ONBOARDING_DONE, false)
+        get() = prefs.safeBoolean(KEY_ONBOARDING_DONE, false)
         set(value) { prefs.edit().putBoolean(KEY_ONBOARDING_DONE, value).commit() }
 
     /**
@@ -394,7 +441,7 @@ class Store(context: Context) {
     // ---------- pembaruan ----------
     /** Cek pembaruan saat aplikasi dibuka (dibatasi 24 jam). Bawaan nyala. */
     var updateAutoCheck: Boolean
-        get() = prefs.getBoolean(KEY_UPDATE_AUTO, true)
+        get() = prefs.safeBoolean(KEY_UPDATE_AUTO, true)
         set(value) = prefs.edit().putBoolean(KEY_UPDATE_AUTO, value).apply()
 
     /**
@@ -402,32 +449,32 @@ class Store(context: Context) {
      * nyala atas pilihan pengguna + izin notifikasi Android.
      */
     var updateNotifyEnabled: Boolean
-        get() = prefs.getBoolean(KEY_UPDATE_NOTIFY, false)
+        get() = prefs.safeBoolean(KEY_UPDATE_NOTIFY, false)
         set(value) = prefs.edit().putBoolean(KEY_UPDATE_NOTIFY, value).apply()
 
     /** Versi yang dipilih pengguna untuk dilewati ("Lewati versi ini"). */
     var skippedUpdateVersion: String?
-        get() = prefs.getString(KEY_UPDATE_SKIPPED, null)
+        get() = prefs.safeString(KEY_UPDATE_SKIPPED, null)
         set(value) = prefs.edit().putString(KEY_UPDATE_SKIPPED, value).apply()
 
     var lastKnownUpdateVersion: String?
-        get() = prefs.getString(KEY_UPDATE_KNOWN, null)
+        get() = prefs.safeString(KEY_UPDATE_KNOWN, null)
         set(value) = prefs.edit().putString(KEY_UPDATE_KNOWN, value).apply()
 
     var lastUpdateCheckMs: Long
-        get() = prefs.getLong(KEY_UPDATE_LAST_CHECK, 0L)
+        get() = prefs.safeLong(KEY_UPDATE_LAST_CHECK, 0L)
         set(value) = prefs.edit().putLong(KEY_UPDATE_LAST_CHECK, value).apply()
 
     // ---------- folder download + notifikasi peristiwa ----------
     /** URI tree SAF folder download pilihan pengguna; null = Downloads. */
     var downloadTreeUri: String?
-        get() = prefs.getString(KEY_DOWNLOAD_TREE, null)
+        get() = prefs.safeString(KEY_DOWNLOAD_TREE, null)
         set(value) = prefs.edit().putString(KEY_DOWNLOAD_TREE, value).apply()
 
     /** Notifikasi VPN putus/terhubung kembali. Bawaan nyala (tetap
      *  butuh izin notifikasi Android dari pengguna). */
     var notifyVpnEvents: Boolean
-        get() = prefs.getBoolean(KEY_NOTIFY_VPN, true)
+        get() = prefs.safeBoolean(KEY_NOTIFY_VPN, true)
         set(value) = prefs.edit().putBoolean(KEY_NOTIFY_VPN, value).apply()
 
     data class RecentDownload(
@@ -438,7 +485,7 @@ class Store(context: Context) {
     /** Unduhan terakhir (maks 50) supaya bisa dibuka/dibagikan lagi
      *  dari menu Unduhan tanpa berburu folder. */
     fun recentDownloads(): List<RecentDownload> {
-        val raw = prefs.getString(KEY_RECENT_DOWNLOADS, null)
+        val raw = prefs.safeString(KEY_RECENT_DOWNLOADS, null)
             ?: return emptyList()
         return try {
             val arr = org.json.JSONArray(raw)
@@ -488,12 +535,12 @@ class Store(context: Context) {
     }
 
     var notifyDownloads: Boolean
-        get() = prefs.getBoolean(KEY_NOTIFY_DOWNLOAD, true)
+        get() = prefs.safeBoolean(KEY_NOTIFY_DOWNLOAD, true)
         set(value) = prefs.edit().putBoolean(KEY_NOTIFY_DOWNLOAD, value).apply()
 
     /** Suara notifikasi peristiwa. Bawaan menyala; pilihan eksplisit user menang. */
     var notifySound: Boolean
-        get() = prefs.getBoolean(KEY_NOTIFY_SOUND, true)
+        get() = prefs.safeBoolean(KEY_NOTIFY_SOUND, true)
         set(value) = prefs.edit().putBoolean(KEY_NOTIFY_SOUND, value).apply()
 
     /**
@@ -503,7 +550,7 @@ class Store(context: Context) {
      * persetujuan tidak pernah bisa diklik dari notifikasi.
      */
     var notifyAgentEvents: Boolean
-        get() = prefs.getBoolean(KEY_NOTIFY_AGENT, true)
+        get() = prefs.safeBoolean(KEY_NOTIFY_AGENT, true)
         set(value) = prefs.edit().putBoolean(KEY_NOTIFY_AGENT, value).apply()
 
     // ---------- hub akun + tour "Yang baru" ----------
@@ -513,12 +560,12 @@ class Store(context: Context) {
 
     /** Urutan daftar hub terpilih, awet restart. */
     var hubSortRaw: String?
-        get() = prefs.getString(KEY_HUB_SORT, null)
+        get() = prefs.safeString(KEY_HUB_SORT, null)
         set(value) = prefs.edit().putString(KEY_HUB_SORT, value).apply()
 
     /** Versi tour "Yang baru" yang sudah dilihat/dilewati. */
     var whatsNewSeenVersion: String?
-        get() = prefs.getString(KEY_WHATS_NEW_SEEN, null)
+        get() = prefs.safeString(KEY_WHATS_NEW_SEEN, null)
         set(value) {
             prefs.edit().putString(KEY_WHATS_NEW_SEEN, value).commit()
         }
@@ -528,7 +575,7 @@ class Store(context: Context) {
      * jenis peristiwa + waktu saja. Tanpa isi chat/URL/rahasia.
      */
     fun activityLog(): List<ActivityEntry> {
-        val raw = prefs.getString(KEY_ACTIVITY_LOG, null)
+        val raw = prefs.safeString(KEY_ACTIVITY_LOG, null)
             ?: return emptyList()
         return try {
             val arr = JSONArray(raw)
@@ -583,7 +630,7 @@ class Store(context: Context) {
      * bisa dilihat + dihapus di dialog akun.
      */
     fun autoApproveLog(): MutableList<AutoApproveLogEntry> {
-        val raw = prefs.getString(KEY_AUTO_APPROVE_LOG, null)
+        val raw = prefs.safeString(KEY_AUTO_APPROVE_LOG, null)
             ?: return mutableListOf()
         return try {
             val arr = JSONArray(raw)
@@ -630,7 +677,7 @@ class Store(context: Context) {
 
     // ---------- keadaan VPN terakhir (untuk startup fail-closed) ----------
     var vpnDesiredOn: Boolean
-        get() = prefs.getBoolean(KEY_VPN_DESIRED, false)
+        get() = prefs.safeBoolean(KEY_VPN_DESIRED, false)
         set(value) { prefs.edit().putBoolean(KEY_VPN_DESIRED, value).commit() }
 
     private fun profileFile(id: String): File {
@@ -662,7 +709,7 @@ class Store(context: Context) {
     // ada di Organize.kt dan dijalankan saat muat di UI.
 
     fun loadFolders(): MutableList<AccountFolder> {
-        val raw = prefs.getString(KEY_FOLDERS, null)
+        val raw = prefs.safeString(KEY_FOLDERS, null)
             ?: return mutableListOf()
         return try {
             val arr = JSONArray(raw)
@@ -699,7 +746,7 @@ class Store(context: Context) {
     }
 
     fun loadProjects(): MutableList<Project> {
-        val raw = prefs.getString(KEY_PROJECTS, null)
+        val raw = prefs.safeString(KEY_PROJECTS, null)
             ?: return mutableListOf()
         return try {
             val arr = JSONArray(raw)

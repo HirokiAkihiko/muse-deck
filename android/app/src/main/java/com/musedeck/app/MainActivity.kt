@@ -690,12 +690,12 @@ class MainActivity : AppCompatActivity() {
             return pending
         }
         val prefs = getSharedPreferences("roomchat", MODE_PRIVATE)
-        val path = prefs.getString("pending_attach_path", null)
+        val path = prefs.safeString("pending_attach_path", null)
             ?: return null
         val pending = Triple(
-            prefs.getString("pending_attach_name", "").orEmpty(),
+            prefs.safeString("pending_attach_name", "").orEmpty(),
             path,
-            prefs.getString("pending_attach_mime", "").orEmpty()
+            prefs.safeString("pending_attach_mime", "").orEmpty()
         )
         clearPendingAttachmentSave()
         return pending
@@ -824,7 +824,7 @@ class MainActivity : AppCompatActivity() {
             // file that was NOT saved instead of silent nothing.
             val persistedName = getSharedPreferences(
                 "roomchat", MODE_PRIVATE
-            ).getString("pending_save_name", "").orEmpty()
+            ).safeString("pending_save_name", "").orEmpty()
             clearPendingRoomFileSave()
             val pageName = page?.clearPendingFileSave().orEmpty()
             val name = pageName.ifEmpty { persistedName }
@@ -881,9 +881,9 @@ class MainActivity : AppCompatActivity() {
     private fun takePendingRoomFileSave(): Pair<String, String>? {
         if (!::store.isInitialized) return null
         val prefs = getSharedPreferences("roomchat", MODE_PRIVATE)
-        val enc = prefs.getString("pending_save_enc", null)
+        val enc = prefs.safeString("pending_save_enc", null)
             ?: return null
-        val name = prefs.getString("pending_save_name", "")
+        val name = prefs.safeString("pending_save_name", "")
             .orEmpty()
         clearPendingRoomFileSave()
         val content = try {
@@ -3031,7 +3031,7 @@ class MainActivity : AppCompatActivity() {
             ActivityResultContracts.CreateDocument("application/json")
         ) { uri ->
             val prefs = getSharedPreferences("musedeck", MODE_PRIVATE)
-            val text = prefs.getString("pending_backup_text", null)
+            val text = prefs.safeString("pending_backup_text", null)
             prefs.edit().remove("pending_backup_text").apply()
             if (uri == null || text.isNullOrEmpty()) return@registerForActivityResult
             try {
@@ -3120,23 +3120,16 @@ class MainActivity : AppCompatActivity() {
         prefs: android.content.SharedPreferences,
         obj: JSONObject
     ) {
+        // Tipe dipaksa dulu (BackupPrefs): angka JSON kecil
+        // terbaca Integer dan getter getLong meledak
+        // ClassCastException tiap aplikasi dibuka.
         val editor = prefs.edit()
-        val keys = obj.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            when (val value = obj.opt(key)) {
+        for ((key, value) in BackupPrefs.sanitize(obj)) {
+            when (value) {
                 is String -> editor.putString(key, value)
-                is Int -> editor.putInt(key, value)
                 is Long -> editor.putLong(key, value)
                 is Double -> editor.putFloat(key, value.toFloat())
                 is Boolean -> editor.putBoolean(key, value)
-                is org.json.JSONArray -> {
-                    val set = mutableSetOf<String>()
-                    for (i in 0 until value.length()) {
-                        set.add(value.optString(i))
-                    }
-                    editor.putStringSet(key, set)
-                }
             }
         }
         editor.commit()
@@ -3165,7 +3158,7 @@ class MainActivity : AppCompatActivity() {
         val dramaJson = prefsToJson(
             dramaPrefs, exclude = setOf("talk_token_enc")
         )
-        val talkEnc = dramaPrefs.getString("talk_token_enc", "").orEmpty()
+        val talkEnc = dramaPrefs.safeString("talk_token_enc", "").orEmpty()
         if (talkEnc.isNotBlank()) {
             try {
                 // Didekripsi hanya untuk masuk file backup
@@ -3181,21 +3174,21 @@ class MainActivity : AppCompatActivity() {
         // Room grup: Supabase + daftar room beserta tokennya.
         val roomPrefs = getSharedPreferences("roomchat", MODE_PRIVATE)
         val roomJson = JSONObject()
-        roomJson.put("url", roomPrefs.getString("url", "").orEmpty())
-        roomJson.put("anon", roomPrefs.getString("anon", "").orEmpty())
-        roomJson.put("draft", roomPrefs.getString("draft", "").orEmpty())
+        roomJson.put("url", roomPrefs.safeString("url", "").orEmpty())
+        roomJson.put("anon", roomPrefs.safeString("anon", "").orEmpty())
+        roomJson.put("draft", roomPrefs.safeString("draft", "").orEmpty())
         roomJson.put(
             "aiActivated",
-            roomPrefs.getString("ai_activated", "{}").orEmpty()
+            roomPrefs.safeString("ai_activated", "{}").orEmpty()
         )
-        val roomsEnc = roomPrefs.getString("rooms_json_enc", null)
+        val roomsEnc = roomPrefs.safeString("rooms_json_enc", null)
         val roomsPlain = when {
             !roomsEnc.isNullOrBlank() -> try {
                 store.decryptSecret(roomsEnc)
             } catch (e: Exception) {
                 "[]"
             }
-            else -> roomPrefs.getString("rooms_json", "[]") ?: "[]"
+            else -> roomPrefs.safeString("rooms_json", "[]") ?: "[]"
         }
         roomJson.put("roomsJson", roomsPlain)
         payload.put("roomchat", roomJson)
@@ -3574,8 +3567,8 @@ class MainActivity : AppCompatActivity() {
         // but destroying the blob helps nobody.
         private var roomsDecryptFailed: Boolean = false
         private var rooms: MutableList<SavedRoom> = loadSavedRooms()
-        private var sharedUrl: String = prefs.getString("url", "").orEmpty()
-        private var sharedAnon: String = prefs.getString("anon", "").orEmpty()
+        private var sharedUrl: String = prefs.safeString("url", "").orEmpty()
+        private var sharedAnon: String = prefs.safeString("anon", "").orEmpty()
 
         private var overlay: FrameLayout? = null
         private var backCallback: OnBackPressedCallback? = null
@@ -3599,7 +3592,7 @@ class MainActivity : AppCompatActivity() {
         // Bertahan keluar-masuk room dan restart app, dibersihkan
         // saat peran itu membalas sesudah baseline.
         private val pendingWork: MutableMap<String, PendingWork> =
-            pendingWorkFromJson(prefs.getString("pending_ai_work", null))
+            pendingWorkFromJson(prefs.safeString("pending_ai_work", null))
         private val lateAnnounced = mutableSetOf<String>()
         private var typingView: TextView? = null
         private var progressBox: LinearLayout? = null
@@ -3649,7 +3642,7 @@ class MainActivity : AppCompatActivity() {
         private var joinLink: String = ""
         private var joinName: String = ""
         private var broadcastDraft: String =
-            prefs.getString("draft", "").orEmpty()
+            prefs.safeString("draft", "").orEmpty()
         private var broadcastResult: String = ""
         private var addMemberName: String = ""
         private var addMemberRole: String = "agent"
@@ -3844,7 +3837,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         private fun loadSavedRooms(): MutableList<SavedRoom> {
-            val enc = prefs.getString("rooms_json_enc", null)
+            val enc = prefs.safeString("rooms_json_enc", null)
             if (enc != null) {
                 try {
                     return savedRoomsFromJson(
@@ -3855,7 +3848,7 @@ class MainActivity : AppCompatActivity() {
                     // blob (crash mid-migration) still wins; only
                     // with no plaintext at all is the blob preserved
                     // untouched and the list honestly empty.
-                    val plain = prefs.getString("rooms_json", null)
+                    val plain = prefs.safeString("rooms_json", null)
                     if (plain == null) {
                         roomsDecryptFailed = true
                         return mutableListOf()
@@ -3866,7 +3859,7 @@ class MainActivity : AppCompatActivity() {
             // Pre-encryption build: plaintext rooms (tokens inside).
             // persistAll migrates + scrubs on first show.
             return savedRoomsFromJson(
-                prefs.getString("rooms_json", null)
+                prefs.safeString("rooms_json", null)
             )
         }
 
@@ -3882,7 +3875,7 @@ class MainActivity : AppCompatActivity() {
             // itself (token inside) is scrubbed by persistAll on
             // every path below — it is no longer kept in sync for
             // older builds, that was plaintext token storage.
-            if (prefs.getBoolean("rooms_migrated", false)) {
+            if (prefs.safeBoolean("rooms_migrated", false)) {
                 setupExpanded =
                     sharedUrl.isEmpty() || sharedAnon.isEmpty()
                 setupUrlDraft = sharedUrl
@@ -3899,7 +3892,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 return
             }
-            val legacy = prefs.getString("invite", "").orEmpty()
+            val legacy = prefs.safeString("invite", "").orEmpty()
             val invite = parseInviteLink(legacy)
             if (invite != null) {
                 if (sharedUrl.isEmpty()) {
@@ -5816,7 +5809,7 @@ class MainActivity : AppCompatActivity() {
                     "timdrama", MODE_PRIVATE
                 )
                 val obj = JSONObject(
-                    prefs.getString("role_assignments", "{}") ?: "{}"
+                    prefs.safeString("role_assignments", "{}") ?: "{}"
                 )
                 val id = obj.optString(roleKey)
                 accounts.firstOrNull { it.id == id }
@@ -5850,7 +5843,7 @@ class MainActivity : AppCompatActivity() {
             accountId: String?
         ): Boolean = try {
             val value = JSONObject(
-                prefs.getString("ai_activated", "{}") ?: "{}"
+                prefs.safeString("ai_activated", "{}") ?: "{}"
             ).opt("${room.slug}|$roleShort")
             val storedId = (value as? JSONObject)
                 ?.optString("accountId", "")?.ifBlank { null }
@@ -5873,7 +5866,7 @@ class MainActivity : AppCompatActivity() {
                     ?.let { assignedAccount(it.key)?.id }
                     ?: return
                 val obj = JSONObject(
-                    prefs.getString("ai_activated", "{}") ?: "{}"
+                    prefs.safeString("ai_activated", "{}") ?: "{}"
                 )
                 obj.put(
                     "${room.slug}|$roleShort",
@@ -6079,7 +6072,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         private fun monitorMode(): Boolean =
-            prefs.getBoolean("monitor_mode", false)
+            prefs.safeBoolean("monitor_mode", false)
 
         private fun renderAiActivation(room: SavedRoom) {
             content.addView(
@@ -6270,7 +6263,7 @@ class MainActivity : AppCompatActivity() {
             )
             val localJson = try {
                 JSONObject(
-                    dramaPrefs.getString("episode_stages", "{}")
+                    dramaPrefs.safeString("episode_stages", "{}")
                         ?: "{}"
                 )
             } catch (_: Exception) {
@@ -6296,8 +6289,8 @@ class MainActivity : AppCompatActivity() {
             val states = mergedStageStates(local, taskPairs)
             val progress = episodeProgress(states)
             val episodeTitle =
-                dramaPrefs.getString("episode_title", "") ?: ""
-            val updatedAt = dramaPrefs.getLong(
+                dramaPrefs.safeString("episode_title", "") ?: ""
+            val updatedAt = dramaPrefs.safeLong(
                 "episode_updated_at", 0L
             )
             val titleLine = StringBuilder()
@@ -6611,7 +6604,7 @@ class MainActivity : AppCompatActivity() {
             )
             val obj = try {
                 JSONObject(
-                    dramaPrefs.getString("episode_stages", "{}")
+                    dramaPrefs.safeString("episode_stages", "{}")
                         ?: "{}"
                 )
             } catch (_: Exception) {
@@ -8688,7 +8681,7 @@ class MainActivity : AppCompatActivity() {
             return try {
                 val prefs = getSharedPreferences("timdrama", MODE_PRIVATE)
                 val obj = org.json.JSONObject(
-                    prefs.getString("role_assignments", "{}") ?: "{}"
+                    prefs.safeString("role_assignments", "{}") ?: "{}"
                 )
                 val labels = mapOf(
                     "manager" to "🎬 Manager",
