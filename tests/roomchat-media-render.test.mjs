@@ -30,9 +30,11 @@ writeFileSync(join(dir, "tauri-stub.mjs"),
   "return { id: 't1', path: picked }; } " +
   "if (cmd === 'write_room_saved_file') return picked; return null; };\n");
 writeFileSync(join(dir, "i18n.mjs"), transpile("src/i18n.ts"));
+writeFileSync(join(dir, "room-server.mjs"), transpile("src/room-server.ts"));
 writeFileSync(join(dir, "roomchat.mjs"), transpile("src/roomchat.ts")
   .replace('from "@tauri-apps/api/core"', 'from "./tauri-stub.mjs"')
-  .replace('from "./i18n"', 'from "./i18n.mjs"'));
+  .replace('from "./i18n"', 'from "./i18n.mjs"')
+  .replace('from "./room-server"', 'from "./room-server.mjs"'));
 export const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 export class El {
   constructor(tag, id = "", cls = "") {

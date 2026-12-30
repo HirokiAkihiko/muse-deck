@@ -9,7 +9,7 @@ assert.ok(room.includes("export function reloadRoomchatFromStorage"));
 assert.ok(room.includes("reloadRoomchatImpl = () => {"));
 assert.ok(room.includes("const fresh = loadStore();"));
 assert.ok(room.includes("fillSupabaseFields();"));
-const seedAt = main.indexOf("seedRoomchatFromBackup(res.roomchat");
+const seedAt = main.indexOf("seedRoomchatFromBackup(roomchat");
 const reloadAt = main.indexOf("reloadRoomchatFromStorage()", seedAt);
 assert.ok(seedAt > 0 && reloadAt > seedAt, "reload after seed");
 assert.ok(main.includes("terverifikasi"), "verification toast");

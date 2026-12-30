@@ -1,0 +1,123 @@
+// drama18: default server room lokal/tunnel, backup & link
+// undangan Supabase lama wajib ditanyakan, invite baru membawa
+// server aktif. Run: node tests/room-server-default.test.mjs
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  PC_LOCAL_ROOM_URL, TUNNEL_ROOM_URL, LOCAL_ROOM_ANON,
+  defaultRoomServer, inviteLinkServerUrl, isAcceptableRoomAnon,
+  isSupabaseRoomUrl, resolveImportedRoomServer, retargetInviteLink,
+  roomServerKind, roomServerLabel, roomUrlsNeedServerChoice,
+} from "../src/room-server.ts";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (rel) => readFileSync(join(root, rel), "utf8");
+let passed = 0; const ok = (l) => console.log(`PASS ${++passed} ${l}`);
+
+// Default instalasi baru.
+assert.deepEqual(defaultRoomServer("pc"),
+  { url: "http://127.0.0.1:8787", anon: "lokal" });
+assert.deepEqual(defaultRoomServer("android"),
+  { url: TUNNEL_ROOM_URL, anon: "lokal" });
+assert.equal(PC_LOCAL_ROOM_URL, "http://127.0.0.1:8787");
+assert.equal(LOCAL_ROOM_ANON, "lokal");
+ok("default PC lokal 127.0.0.1:8787, Android tunnel, anon lokal");
+
+// Klasifikasi + label jujur.
+assert.equal(roomServerKind(PC_LOCAL_ROOM_URL), "lokal");
+assert.equal(roomServerKind(TUNNEL_ROOM_URL), "tunnel");
+assert.equal(roomServerKind("https://abcd.supabase.co"), "supabase");
+assert.equal(roomServerKind("https://room.example.com"), "kustom");
+assert.equal(roomServerKind(""), "kosong");
+assert.match(roomServerLabel(PC_LOCAL_ROOM_URL), /Server lokal/);
+assert.match(roomServerLabel(TUNNEL_ROOM_URL), /Tunnel/);
+assert.match(roomServerLabel("https://abcd.supabase.co"),
+  /Supabase lama \(abcd\.supabase\.co\)/);
+assert.ok(isSupabaseRoomUrl("https://x.supabase.co"));
+assert.ok(!isSupabaseRoomUrl("https://supabase.co.evil.example"));
+ok("klasifikasi lokal/tunnel/supabase/kustom + label");
+
+// Deteksi backup yang wajib ditanya.
+assert.ok(roomUrlsNeedServerChoice(
+  [PC_LOCAL_ROOM_URL, "https://abcd.supabase.co"]));
+assert.ok(!roomUrlsNeedServerChoice([PC_LOCAL_ROOM_URL, TUNNEL_ROOM_URL]));
+assert.ok(!roomUrlsNeedServerChoice(["", ""]));
+ok("backup supabase terdeteksi, lokal/tunnel tidak ditanya");
+
+// Resolusi import: pilihan lokal mengalihkan, tetap = apa adanya,
+// lokal/tunnel apa adanya, kosong = default.
+assert.deepEqual(
+  resolveImportedRoomServer("https://abcd.supabase.co", "sb_x", true, "pc"),
+  defaultRoomServer("pc"));
+assert.deepEqual(
+  resolveImportedRoomServer("https://abcd.supabase.co", "sb_x", false, "pc"),
+  { url: "https://abcd.supabase.co", anon: "sb_x" });
+assert.deepEqual(
+  resolveImportedRoomServer(TUNNEL_ROOM_URL, "lokal", false, "pc"),
+  { url: TUNNEL_ROOM_URL, anon: "lokal" });
+assert.deepEqual(
+  resolveImportedRoomServer("", "", true, "android"),
+  defaultRoomServer("android"));
+ok("resolusi import backup/join sesuai pilihan");
+
+// Invite lama dialihkan token sama; invite baru server aktif.
+const oldLink = "musedeck://room?room=tim-1&name=Manager" +
+  "&token=tok-uji&url=https%3A%2F%2Fabcd.supabase.co" +
+  "&anon=sb_x&mode=both";
+assert.equal(inviteLinkServerUrl(oldLink), "https://abcd.supabase.co");
+const moved = retargetInviteLink(oldLink, PC_LOCAL_ROOM_URL, "lokal");
+const u = new URL(moved);
+assert.equal(u.searchParams.get("token"), "tok-uji");
+assert.equal(u.searchParams.get("room"), "tim-1");
+assert.equal(u.searchParams.get("url"), PC_LOCAL_ROOM_URL);
+assert.equal(u.searchParams.get("anon"), "lokal");
+assert.equal(u.searchParams.get("mode"), "both");
+assert.equal(retargetInviteLink("bukan link", PC_LOCAL_ROOM_URL, "lokal"),
+  "bukan link");
+ok("invite dialihkan ke lokal, token/mode sama persis");
+
+// Anon lokal pendek diterima hanya di server lokal/tunnel.
+assert.ok(isAcceptableRoomAnon(PC_LOCAL_ROOM_URL, "lokal"));
+assert.ok(isAcceptableRoomAnon(TUNNEL_ROOM_URL, "lokal"));
+assert.ok(!isAcceptableRoomAnon("https://abcd.supabase.co", "lokal"));
+assert.ok(isAcceptableRoomAnon(
+  "https://abcd.supabase.co", "sb_publishable_1234567890"));
+ok("anon lokal diterima lokal/tunnel saja");
+
+// Wiring UI PC: default, label, dialog import + join.
+const room = read("src/roomchat.ts");
+const main = read("src/main.ts");
+const html = read("index.html");
+assert.match(room, /defaultRoomServer\("pc"\)/);
+assert.match(room, /roomServerLabel\(store\.url\)/);
+assert.match(room, /Link undangan menunjuk Supabase lama/);
+assert.match(room, /Pakai server lokal/);
+assert.match(room, /Tetap Supabase lama/);
+assert.match(room, /retargetInviteLink\(rawLink, store\.url, store\.anon\)/);
+assert.ok(html.includes('id="room-server-label"'));
+assert.ok(html.includes('id="room-modal-extra"'));
+assert.match(main, /Backup menunjuk Supabase lama/);
+assert.match(main, /roomUrlsNeedServerChoice\(urls\)/);
+assert.match(main, /focusOk: true/);
+ok("wiring PC: default, label server, dialog import/join");
+
+// Wiring Android: default tunnel, dialog, label.
+const kt = read("android/app/src/main/java/com/musedeck/app/Roomchat.kt");
+const act = read(
+  "android/app/src/main/java/com/musedeck/app/MainActivity.kt");
+assert.ok(kt.includes("TUNNEL_ROOM_URL"));
+assert.ok(kt.includes("fun resolveImportedRoomServer"));
+assert.ok(kt.includes("fun retargetInviteLink"));
+assert.match(act, /Backup menunjuk Supabase lama/);
+assert.match(act, /Link undangan menunjuk Supabase lama/);
+assert.match(act, /Pulihkan \+ pakai tunnel/);
+assert.match(act, /roomServerLabel\(sharedUrl\)/);
+assert.match(act, /roomServerLabel\(effectiveUrl\(room\)\)/);
+// Invite dibuat dari server efektif room (lokal/tunnel bila itu
+// yang aktif), bukan hardcode Supabase.
+assert.match(act, /effectiveUrl\(room\), effectiveAnon\(room\)/);
+ok("wiring Android: default tunnel, dialog, label, invite efektif");
+
+console.log(`\n${passed} passed`);

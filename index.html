@@ -383,8 +383,8 @@
           <section class="room-card room-card-setup" aria-labelledby="room-step1">
             <details id="room-setup"><summary><span class="room-step-num">1</span> <span id="room-step1" data-i18n="roomSetupOnce">Setup (once)</span></summary>
             <p class="note" data-i18n="roomAdvancedNote">The owner sets this once from a free Supabase project (see docs/roomchat-supabase.md). Never paste the service_role key.</p>
-            <label class="field-label" for="room-url">Supabase URL</label>
-            <input id="room-url" type="text" autocomplete="off" spellcheck="false" placeholder="https://xxxx.supabase.co atau http://100.x.x.x:8787">
+            <label class="field-label" for="room-url">URL server room</label>
+            <input id="room-url" type="text" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:8787 (default lokal)">
             <label class="field-label" for="room-anon" data-i18n="roomAnonLabel">Anon / publishable key</label>
             <div class="room-key-row">
               <input id="room-anon" type="password" autocomplete="off" spellcheck="false" placeholder="sb_publishable_…">
@@ -394,6 +394,7 @@
               <button id="room-save" class="btn btn-primary" type="button" data-i18n="roomSave">Save</button>
               <button id="room-test" class="btn btn-secondary" type="button" data-i18n="roomTest">Test connection</button>
             </div>
+            <p id="room-server-label" class="note" aria-live="polite"></p>
             <p id="room-save-status" class="note room-save-status" aria-live="polite"></p>
             </details>
           </section>
@@ -575,6 +576,7 @@
           </div>
           <div class="room-modal-actions">
             <button id="room-modal-cancel" class="btn btn-secondary" type="button" data-i18n="roomCancel">Cancel</button>
+            <button id="room-modal-extra" class="btn btn-secondary hidden" type="button"></button>
             <button id="room-modal-confirm" class="btn btn-primary" type="button"></button>
           </div>
         </div>

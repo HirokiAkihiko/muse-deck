@@ -1,0 +1,148 @@
+// Which room server this device talks to — pure logic, shared by
+// the room page (roomchat.ts) and backup import (main.ts).
+//
+// Sejak drama18 server room pindah ke mesin sendiri: PC bicara ke
+// server lokal di mesin yang sama, HP lewat tunnel HTTPS ke server
+// yang sama. Supabase lama tetap didukung, tapi tidak boleh lagi
+// kepakai diam-diam: instalasi baru default lokal/tunnel, backup
+// atau link undangan yang menunjuk *.supabase.co wajib ditanyakan
+// dulu ke pengguna (pilihan yang disorot: lokal/tunnel).
+
+/** Server lokal di mesin PC/VPS yang sama (roomchat lokal). */
+export const PC_LOCAL_ROOM_URL = "http://127.0.0.1:8787";
+/** Tunnel HTTPS ke server lokal yang sama, untuk HP/Android. */
+export const TUNNEL_ROOM_URL =
+  "https://room-ddec65d8.hirokiakihiko.web.id";
+/** Anon key server lokal/tunnel (bukan rahasia, server yang jaga token). */
+export const LOCAL_ROOM_ANON = "lokal";
+
+export type RoomServerKind =
+  | "lokal" | "tunnel" | "supabase" | "kustom" | "kosong";
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url.trim()).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+export function roomServerKind(url: string): RoomServerKind {
+  const host = hostOf(url);
+  if (!host) return "kosong";
+  if (host === "127.0.0.1" || host === "localhost" || host === "::1") {
+    return "lokal";
+  }
+  if (host === hostOf(TUNNEL_ROOM_URL)) return "tunnel";
+  if (host === "supabase.co" || host.endsWith(".supabase.co")) {
+    return "supabase";
+  }
+  return "kustom";
+}
+
+export function isSupabaseRoomUrl(url: string): boolean {
+  return roomServerKind(url) === "supabase";
+}
+
+/** Default instalasi baru / belum ada URL tersimpan. */
+export function defaultRoomServer(
+  platform: "pc" | "android",
+): { url: string; anon: string } {
+  return platform === "pc"
+    ? { url: PC_LOCAL_ROOM_URL, anon: LOCAL_ROOM_ANON }
+    : { url: TUNNEL_ROOM_URL, anon: LOCAL_ROOM_ANON };
+}
+
+/**
+ * Label server yang sedang dipakai, untuk ditampilkan jelas di UI
+ * supaya tidak ada lagi salah alamat diam-diam.
+ */
+export function roomServerLabel(url: string): string {
+  const host = hostOf(url);
+  switch (roomServerKind(url)) {
+    case "lokal": return `Server lokal (${host}:8787)`;
+    case "tunnel": return `Tunnel ke server lokal (${host})`;
+    case "supabase": return `Supabase lama (${host})`;
+    case "kustom": return `Server kustom (${host})`;
+    default: return "Server room belum diatur";
+  }
+}
+
+/**
+ * True bila salah satu URL di backup/link menunjuk Supabase lama,
+ * sehingga pengguna wajib ditanya dulu sebelum URL itu dipakai.
+ */
+export function roomUrlsNeedServerChoice(urls: Iterable<string>): boolean {
+  for (const url of urls) {
+    if (isSupabaseRoomUrl(url)) return true;
+  }
+  return false;
+}
+
+/**
+ * Putuskan url/anon hasil import backup atau join link undangan.
+ * - URL lokal/tunnel/kustom: dipakai apa adanya, apa pun pilihannya.
+ * - URL Supabase + pilihan lokal: dialihkan ke default lokal/tunnel
+ *   (token room tidak berubah, hanya alamat servernya).
+ * - URL Supabase + pilihan tetap: dipakai apa adanya.
+ * - URL kosong: default lokal/tunnel (instalasi baru).
+ */
+export function resolveImportedRoomServer(
+  url: string,
+  anon: string,
+  useLocal: boolean,
+  platform: "pc" | "android",
+): { url: string; anon: string } {
+  const kind = roomServerKind(url);
+  if (kind === "kosong") return defaultRoomServer(platform);
+  if (kind === "supabase" && useLocal) {
+    return defaultRoomServer(platform);
+  }
+  return { url: url.trim(), anon: anon.trim() };
+}
+
+/**
+ * Arahkan ulang link undangan ke server lain dengan token yang
+ * sama persis. Link yang tidak terbaca dikembalikan apa adanya.
+ */
+export function retargetInviteLink(
+  link: string,
+  url: string,
+  anon: string,
+): string {
+  try {
+    const u = new URL(link.trim());
+    if (!u.searchParams.get("room") || !u.searchParams.get("token")) {
+      return link;
+    }
+    u.searchParams.set("url", url);
+    u.searchParams.set("anon", anon);
+    return u.toString();
+  } catch {
+    return link;
+  }
+}
+
+/** URL server yang dibawa sebuah link undangan ("" bila tidak ada). */
+export function inviteLinkServerUrl(link: string): string {
+  try {
+    return new URL(link.trim()).searchParams.get("url") || "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Anon key server lokal/tunnel memang pendek ("lokal") — aturan
+ * minimal 20 karakter hanya untuk anon key Supabase/kustom.
+ */
+export function isAcceptableRoomAnon(url: string, anon: string): boolean {
+  const key = anon.trim();
+  if (!key) return false;
+  const kind = roomServerKind(url);
+  if ((kind === "lokal" || kind === "tunnel") &&
+      key === LOCAL_ROOM_ANON) {
+    return true;
+  }
+  return key.length >= 20;
+}

@@ -12,6 +12,11 @@
 // Broadcast injects into On accounts one at a time.
 import { invoke } from "@tauri-apps/api/core";
 import { getUiLanguage, t } from "./i18n";
+import {
+  defaultRoomServer, inviteLinkServerUrl, isAcceptableRoomAnon,
+  isSupabaseRoomUrl, resolveImportedRoomServer, retargetInviteLink,
+  roomServerLabel,
+} from "./room-server";
 
 export interface RoomEntry {
   room: string; token: string; name: string; title: string;
@@ -1414,8 +1419,17 @@ export function migrateRoomStore(raw: unknown): RoomStore {
 }
 
 function loadStore(): RoomStore {
-  try { return migrateRoomStore(JSON.parse(localStorage.getItem(LS) || "{}")); }
-  catch { return migrateRoomStore(null); }
+  let store: RoomStore;
+  try { store = migrateRoomStore(JSON.parse(localStorage.getItem(LS) || "{}")); }
+  catch { store = migrateRoomStore(null); }
+  // Instalasi baru / belum ada URL tersimpan: default server
+  // lokal di mesin ini, bukan Supabase. URL yang sudah tersimpan
+  // (termasuk Supabase lama pilihan pengguna) tidak diubah diam-diam.
+  if (!store.url || !store.anon) {
+    const d = defaultRoomServer("pc");
+    store.url = d.url; store.anon = d.anon;
+  }
+  return store;
 }
 function $(id: string) { return document.getElementById(id) as HTMLElement; }
 function input(id: string) { return $(id) as HTMLInputElement; }
@@ -1603,9 +1617,13 @@ function rand(n = 24) {
 // persist() overwrites the seeded config — the imported room
 // "disappears". main.ts calls reloadRoomchatFromStorage() right
 // after seeding so memory, UI and storage agree again.
-let reloadRoomchatImpl: (() => { rooms: number; supabase: boolean }) | null = null;
-export function reloadRoomchatFromStorage(): { rooms: number; supabase: boolean } {
-  return reloadRoomchatImpl?.() ?? { rooms: 0, supabase: false };
+let reloadRoomchatImpl: (() => {
+  rooms: number; supabase: boolean; url: string;
+}) | null = null;
+export function reloadRoomchatFromStorage(): {
+  rooms: number; supabase: boolean; url: string;
+} {
+  return reloadRoomchatImpl?.() ?? { rooms: 0, supabase: false, url: "" };
 }
 
 export function initRoomchat(getAccounts: () => Array<{ id: string; name: string; sleeping: boolean; active?: boolean }>, toast: (m: string) => void) {
@@ -1788,7 +1806,11 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     announce(t("roomInviteDownloaded", { name, file }));
   }
   let inviteName = "";
-  function showInvite(name: string, link: string) {
+  function showInvite(name: string, rawLink: string) {
+    // Link tersimpan dari era Supabase tidak boleh ikut tersalin:
+    // alamat servernya selalu disegarkan ke server aktif sekarang,
+    // tokennya tetap sama persis.
+    const link = retargetInviteLink(rawLink, store.url, store.anon);
     const adv = document.getElementById("room-advanced") as HTMLDetailsElement | null;
     if (adv) adv.open = true;
     inviteName = name;
@@ -1852,6 +1874,9 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   function askModal(opts: {
     title: string; body: string; confirmLabel: string;
     danger?: boolean; inputLabel?: string; inputValue?: string; inputMax?: number;
+    // Tombol pilihan ketiga (mis. "Tetap Supabase lama"): resolve
+    // "extra". Confirm tetap yang difokuskan/disorot.
+    extraLabel?: string;
   }): Promise<string | null> {
     // A second ask while one is open must settle the first as
     // cancelled; overwriting modalResolve left its handler awaiting
@@ -1876,6 +1901,12 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       input("room-modal-input").value = opts.inputValue ?? "";
       input("room-modal-input").maxLength = opts.inputMax ?? 200;
     }
+    const extra = document.getElementById("room-modal-extra") as
+      HTMLButtonElement | null;
+    if (extra) {
+      extra.classList.toggle("hidden", !opts.extraLabel);
+      extra.textContent = opts.extraLabel ?? "";
+    }
     const confirm = $("room-modal-confirm") as HTMLButtonElement;
     confirm.textContent = opts.confirmLabel;
     confirm.className = `btn ${opts.danger ? "btn-danger" : "btn-primary"}`;
@@ -1890,6 +1921,8 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     return promise;
   }
   $("room-modal-cancel").addEventListener("click", () => closeModal(null));
+  document.getElementById("room-modal-extra")
+    ?.addEventListener("click", () => closeModal("extra"));
   $("room-modal-confirm").addEventListener("click", () =>
     closeModal($("room-modal-input-wrap").classList.contains("hidden")
       ? "" : input("room-modal-input").value));
@@ -1908,8 +1941,17 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   // ---- rendering -------------------------------------------------
   function renderConn() {
     const pill = $("room-conn-pill");
-    pill.textContent = t(connState === "ok" ? "roomConnPillOk" : connState === "saved" ? "roomConnPillSaved" : connState === "bad" ? "roomConnPillBad" : "roomConnPillOff");
+    // Server yang dipakai selalu disebut namanya (lokal / tunnel /
+    // Supabase lama / kustom) — tidak ada lagi salah alamat diam-diam.
+    const label = roomServerLabel(store.url);
+    pill.textContent = `${label} · ${t(connState === "ok" ? "roomConnPillOk" : connState === "saved" ? "roomConnPillSaved" : connState === "bad" ? "roomConnPillBad" : "roomConnPillOff")}`;
     pill.className = `room-pill room-pill-${connState}`;
+    const note = document.getElementById("room-server-label");
+    if (note) {
+      note.textContent = getUiLanguage() === "id"
+        ? `Server room yang dipakai sekarang: ${label} (${store.url})`
+        : `Room server in use now: ${label} (${store.url})`;
+    }
   }
 
   function renderRoomList() {
@@ -2197,7 +2239,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     const anon = input("room-anon").value.trim();
     if (!url) return t("roomBadUrl");
     if (isSecretKey(anon)) return t("roomSecretKey");
-    if (anon.length < 20) return t("roomBadKey");
+    if (!isAcceptableRoomAnon(url, anon)) return t("roomBadKey");
     store.url = url; store.anon = anon;
     input("room-url").value = url;
     if (persistAfter) persist();
@@ -2295,8 +2337,29 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     if (u.protocol !== "musedeck:" || !room || !token || !name) {
       status(t("roomBadInvite")); return;
     }
-    const url = normalizeSupabaseUrl(u.searchParams.get("url") || "") || store.url;
-    const anon = u.searchParams.get("anon") || store.anon;
+    let url = normalizeSupabaseUrl(u.searchParams.get("url") || "") || store.url;
+    let anon = u.searchParams.get("anon") || store.anon;
+    // Link undangan lama yang menunjuk Supabase: jangan langsung
+    // dipakai. Tanya dulu; pilihan yang disorot server lokal,
+    // token undangan tetap sama persis.
+    if (isSupabaseRoomUrl(inviteLinkServerUrl(link))) {
+      const choice = await askModal({
+        title: getUiLanguage() === "id"
+          ? "Link undangan menunjuk Supabase lama"
+          : "Invite link points at the old Supabase",
+        body: getUiLanguage() === "id"
+          ? `Link undangan ini menunjuk Supabase lama (${url}). Room sekarang berjalan di server lokal. Pakai server lokal (${defaultRoomServer("pc").url}) dengan token undangan yang sama, atau tetap gabung lewat Supabase lama?`
+          : `This invite link points at the old Supabase (${url}). Rooms now run on the local server. Use the local server (${defaultRoomServer("pc").url}) with the same invite token, or still join through the old Supabase?`,
+        confirmLabel: getUiLanguage() === "id"
+          ? "Pakai server lokal" : "Use local server",
+        extraLabel: getUiLanguage() === "id"
+          ? "Tetap Supabase lama" : "Keep old Supabase",
+      });
+      if (choice === null) return; // batal: tidak ada yang diubah
+      const resolved = resolveImportedRoomServer(
+        url, anon, choice !== "extra", "pc");
+      url = resolved.url; anon = resolved.anon;
+    }
     if (!url || !anon) { status(t("roomNeedSupabase")); return; }
     // Snapshot so a bad link cannot leave a dead room in the list.
     const snapshot = JSON.stringify(store);
@@ -2307,7 +2370,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       store.rooms.push(entry);
     }
     entry.token = token;
-    entry.links[name] = link;
+    entry.links[name] = retargetInviteLink(link, url, anon);
     store.active = entryKey(entry);
     store.lastName = name;
     persist();
@@ -2541,7 +2604,8 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
         action !== "invite-env" && schemaGate()) return;
     try {
       if (action === "invite-txt" || action === "invite-env") {
-        const link = entry.links[name];
+        const link = entry.links[name]
+          ? retargetInviteLink(entry.links[name], store.url, store.anon) : "";
         if (!link) { status(t("roomNoLinkStored")); return; }
         downloadInvite(name, link, action === "invite-txt" ? "txt" : "env");
       } else if (action === "role") {
@@ -2568,7 +2632,8 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
           { name, role: roleLabel(target) }));
         void poll(true);
       } else if (action === "copy") {
-        const link = entry.links[name];
+        const link = entry.links[name]
+          ? retargetInviteLink(entry.links[name], store.url, store.anon) : "";
         if (!link) { status(t("roomNoLinkStored")); return; }
         showInvite(name, link);
         const copied = await copyText(link);
@@ -4213,7 +4278,8 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     const account = getAccounts().find((x) => x.id === btn.dataset.setupCopy);
     if (!account) return;
     const name = bridgeNameFor(entry, account.name, account.id);
-    const link = entry.links[name] || "";
+    const link = entry.links[name]
+      ? retargetInviteLink(entry.links[name], store.url, store.anon) : "";
     if (!link) { announce(t("roomSetupPreparing")); return; }
     void copyText(setupInstruction(name, link, getUiLanguage(), "both"))
       .then((ok) => announce(ok
@@ -4846,7 +4912,9 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     renderDramaAi();
     try {
       const member = dramaMember(roleDef.short);
-      let link = entry.links[roleDef.short] || "";
+      let link = entry.links[roleDef.short]
+        ? retargetInviteLink(entry.links[roleDef.short], store.url, store.anon)
+        : "";
       if (member && link && tokenFromLink(link)) {
         // Read-only validation, like ensureBridgeMember: a
         // heartbeat would wipe the poller's "polling" note.
@@ -5045,7 +5113,10 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     resetRoomView();
     renderAll();
     if (active()) void poll(true);
-    return { rooms: store.rooms.length, supabase: !!(store.url && store.anon) };
+    return {
+      rooms: store.rooms.length,
+      supabase: !!(store.url && store.anon), url: store.url,
+    };
   };
 
   persist(); // write back the migrated store shape once

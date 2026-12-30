@@ -5,6 +5,18 @@ All notable changes to Muse Deck. Release downloads and checksums are on
 
 ## Unreleased
 
+- **Tim Drama drama18 / PC 0.5.18 — server room lokal jadi
+  default**: instalasi baru PC menunjuk server lokal
+  `http://127.0.0.1:8787`, Android lewat tunnel HTTPS ke server
+  yang sama (anon `lokal`). UI selalu menyebut server yang
+  dipakai (lokal/tunnel/Supabase lama/kustom). Import backup
+  atau link undangan yang menunjuk Supabase lama tidak lagi
+  dipakai diam-diam: aplikasi bertanya dulu, pilihan yang
+  disorot server lokal/tunnel dengan token yang sama persis.
+  Link undangan baru membawa server aktif; link tersimpan lama
+  disegarkan alamatnya saat disalin/ditampilkan. Termasuk fix
+  drama17 (import backup tidak force close).
+
 - **Room fast replies**: setup now offers ⚡ Fast (the account
   stays on standby in a side chat and replies in seconds,
   ● ready, with the 15-minute check as fallback) or Hemat/Saver

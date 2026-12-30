@@ -3174,8 +3174,16 @@ class MainActivity : AppCompatActivity() {
         // Room grup: Supabase + daftar room beserta tokennya.
         val roomPrefs = getSharedPreferences("roomchat", MODE_PRIVATE)
         val roomJson = JSONObject()
-        roomJson.put("url", roomPrefs.safeString("url", "").orEmpty())
-        roomJson.put("anon", roomPrefs.safeString("anon", "").orEmpty())
+        roomJson.put(
+            "url",
+            roomPrefs.safeString("url", "").orEmpty()
+                .ifEmpty { TUNNEL_ROOM_URL }
+        )
+        roomJson.put(
+            "anon",
+            roomPrefs.safeString("anon", "").orEmpty()
+                .ifEmpty { LOCAL_ROOM_ANON }
+        )
         roomJson.put("draft", roomPrefs.safeString("draft", "").orEmpty())
         roomJson.put(
             "aiActivated",
@@ -3355,18 +3363,35 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             0
         }
-        AlertDialog.Builder(this)
-            .setTitle(s("Pulihkan Backup?", "Restore Backup?"))
-            .setMessage(
-                s(
-                    "Backup berisi $accountCount akun dan $roomCount room. Memulihkan MENGGANTI konfigurasi aplikasi ini (akun, peran, room, VPN, sesi). Auto-approve dimatikan demi keamanan. Aplikasi akan dimulai ulang sesudahnya.",
-                    "This backup holds $accountCount accounts and $roomCount rooms. Restoring REPLACES this app's configuration (accounts, roles, rooms, VPN, sessions). Auto-approve is forced off for safety. The app restarts afterwards."
-                )
+        // Backup yang menunjuk Supabase lama tidak langsung
+        // dipakai: tanya dulu, pilihan yang disorot (tombol
+        // utama) tunnel ke server lokal. Backup yang sudah
+        // lokal/tunnel dipakai apa adanya tanpa pertanyaan ini.
+        val backupRoom = payload.optJSONObject("roomchat")
+        val backupUrls = mutableListOf(
+            backupRoom?.optString("url", "").orEmpty()
+        )
+        try {
+            val saved = org.json.JSONArray(
+                backupRoom?.optString("roomsJson", "[]") ?: "[]"
             )
-            .setNegativeButton(s("Batal", "Cancel"), null)
-            .setPositiveButton(s("Pulihkan", "Restore")) { _, _ ->
+            for (i in 0 until saved.length()) {
+                backupUrls.add(
+                    saved.optJSONObject(i)?.optString("url", "")
+                        .orEmpty()
+                )
+            }
+        } catch (e: Exception) {
+            // roomsJson rusak: URL bersama saja yang dicek.
+        }
+        val needsChoice = roomUrlsNeedServerChoice(backupUrls)
+        val supabaseLabel = roomServerLabel(
+            backupUrls.firstOrNull { isSupabaseRoomUrl(it) }
+                .orEmpty()
+        )
+        fun restore(useLocal: Boolean) {
                 try {
-                    applyBackupPayload(payload)
+                    applyBackupPayload(payload, useLocal)
                     toast(
                         s(
                             "✅ Backup dipulihkan, aplikasi dimulai ulang.",
@@ -3382,11 +3407,54 @@ class MainActivity : AppCompatActivity() {
                         )
                     )
                 }
-            }
-            .show()
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle(
+                if (needsChoice) {
+                    s(
+                        "⚠ Backup menunjuk Supabase lama",
+                        "⚠ Backup points at the old Supabase"
+                    )
+                } else {
+                    s("Pulihkan Backup?", "Restore Backup?")
+                }
+            )
+            .setMessage(
+                s(
+                    "Backup berisi $accountCount akun dan $roomCount room. Memulihkan MENGGANTI konfigurasi aplikasi ini (akun, peran, room, VPN, sesi). Auto-approve dimatikan demi keamanan. Aplikasi akan dimulai ulang sesudahnya." +
+                        if (needsChoice) {
+                            "\n\nBackup ini menunjuk Supabase lama (${supabaseLabel}). Room sekarang berjalan di server lokal lewat tunnel ($TUNNEL_ROOM_URL). Pakai tunnel dengan token room yang sama persis, atau tetap pakai Supabase lama?"
+                        } else {
+                            ""
+                        },
+                    "This backup holds $accountCount accounts and $roomCount rooms. Restoring REPLACES this app's configuration (accounts, roles, rooms, VPN, sessions). Auto-approve is forced off for safety. The app restarts afterwards." +
+                        if (needsChoice) {
+                            "\n\nThis backup points at the old Supabase (${supabaseLabel}). Rooms now run on the local server through the tunnel ($TUNNEL_ROOM_URL). Use the tunnel with the exact same room tokens, or keep the old Supabase?"
+                        } else {
+                            ""
+                        }
+                )
+            )
+            .setNegativeButton(s("Batal", "Cancel"), null)
+        if (needsChoice) {
+            builder.setNeutralButton(
+                s("Tetap Supabase lama", "Keep old Supabase")
+            ) { _, _ -> restore(useLocal = false) }
+            builder.setPositiveButton(
+                s("Pulihkan + pakai tunnel", "Restore + use tunnel")
+            ) { _, _ -> restore(useLocal = true) }
+        } else {
+            builder.setPositiveButton(
+                s("Pulihkan", "Restore")
+            ) { _, _ -> restore(useLocal = true) }
+        }
+        builder.show()
     }
 
-    private fun applyBackupPayload(payload: JSONObject) {
+    private fun applyBackupPayload(
+        payload: JSONObject,
+        useLocal: Boolean = true
+    ) {
         // 1) Prefs utama. Auto-approve dipaksa mati (aturan repo:
         // backup import tidak boleh menghidupkannya diam-diam).
         val musedeck = payload.optJSONObject("musedeckPrefs")
@@ -3421,9 +3489,35 @@ class MainActivity : AppCompatActivity() {
         // 3) Room grup + Supabase. Token room dienkripsi ulang
         // dengan Keystore HP ini, tidak pernah plaintext.
         val room = payload.optJSONObject("roomchat") ?: JSONObject()
+        // Pilihan server dari dialog import: Supabase lama hanya
+        // dipakai bila pengguna memang memilihnya. Override
+        // per-room yang menunjuk Supabase dibersihkan saat memilih
+        // tunnel supaya tidak ada room yang diam-diam tertinggal
+        // di Supabase; token room tidak berubah.
+        val (resolvedUrl, resolvedAnon) = resolveImportedRoomServer(
+            room.optString("url", ""), room.optString("anon", ""),
+            useLocal
+        )
+        var roomsJson = room.optString("roomsJson", "[]")
+            .ifBlank { "[]" }
+        if (useLocal) {
+            try {
+                val saved = org.json.JSONArray(roomsJson)
+                for (i in 0 until saved.length()) {
+                    val item = saved.optJSONObject(i) ?: continue
+                    if (isSupabaseRoomUrl(item.optString("url", ""))) {
+                        item.put("url", "")
+                        item.put("anon", "")
+                    }
+                }
+                roomsJson = saved.toString()
+            } catch (e: Exception) {
+                // roomsJson rusak: biarkan loader yang menyaring.
+            }
+        }
         getSharedPreferences("roomchat", MODE_PRIVATE).edit()
-            .putString("url", room.optString("url", ""))
-            .putString("anon", room.optString("anon", ""))
+            .putString("url", resolvedUrl)
+            .putString("anon", resolvedAnon)
             .putString("draft", room.optString("draft", ""))
             .putString(
                 "ai_activated",
@@ -3431,9 +3525,7 @@ class MainActivity : AppCompatActivity() {
             )
             .putString(
                 "rooms_json_enc",
-                store.encryptSecret(
-                    room.optString("roomsJson", "[]").ifBlank { "[]" }
-                )
+                store.encryptSecret(roomsJson)
             )
             .remove("rooms_json")
             .remove("invite")
@@ -3567,8 +3659,23 @@ class MainActivity : AppCompatActivity() {
         // but destroying the blob helps nobody.
         private var roomsDecryptFailed: Boolean = false
         private var rooms: MutableList<SavedRoom> = loadSavedRooms()
-        private var sharedUrl: String = prefs.safeString("url", "").orEmpty()
-        private var sharedAnon: String = prefs.safeString("anon", "").orEmpty()
+        // Instalasi baru / belum ada URL tersimpan: default tunnel
+        // ke server lokal, bukan Supabase. URL tersimpan (termasuk
+        // Supabase lama pilihan pengguna) tidak diubah diam-diam.
+        // Migrasi link legacy sekali jalan tetap dihormati: selama
+        // belum termigrasi dan ada link legacy, biar migrate yang
+        // mengisi dari link itu.
+        private var sharedUrl: String =
+            prefs.safeString("url", "").orEmpty().ifEmpty {
+                if (prefs.safeBoolean("rooms_migrated", false) ||
+                    prefs.safeString("invite", "").isNullOrEmpty()
+                ) TUNNEL_ROOM_URL else ""
+            }
+        private var sharedAnon: String =
+            prefs.safeString("anon", "").orEmpty().ifEmpty {
+                if (sharedUrl == TUNNEL_ROOM_URL) LOCAL_ROOM_ANON
+                else ""
+            }
 
         private var overlay: FrameLayout? = null
         private var backCallback: OnBackPressedCallback? = null
@@ -3912,6 +4019,10 @@ class MainActivity : AppCompatActivity() {
                         )
                     )
                 }
+            }
+            if (sharedUrl.isEmpty() || sharedAnon.isEmpty()) {
+                sharedUrl = TUNNEL_ROOM_URL
+                sharedAnon = LOCAL_ROOM_ANON
             }
             setupExpanded = sharedUrl.isEmpty() || sharedAnon.isEmpty()
             setupUrlDraft = sharedUrl
@@ -4972,6 +5083,19 @@ class MainActivity : AppCompatActivity() {
                 )
             )
             content.addView(statusBanner())
+            // Server yang dipakai selalu disebut namanya supaya
+            // tidak ada lagi salah alamat diam-diam.
+            content.addView(
+                wrapLabel(
+                    s(
+                        "Server room yang dipakai sekarang: " +
+                            "${roomServerLabel(sharedUrl)} ($sharedUrl)",
+                        "Room server in use now: " +
+                            "${roomServerLabel(sharedUrl)} ($sharedUrl)"
+                    ),
+                    bold = true, color = ink
+                )
+            )
 
             val needsSetup = sharedUrl.isEmpty() || sharedAnon.isEmpty()
             if (needsSetup) {
@@ -5044,6 +5168,9 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 meta.append("\n").append(room.slug)
+                meta.append("\n").append(
+                    roomServerLabel(effectiveUrl(room))
+                )
                 box.addView(wrapLabel(meta.toString()))
                 box.addView(
                     fullButton(
@@ -5191,9 +5318,9 @@ class MainActivity : AppCompatActivity() {
 
         private fun renderSetupSection(step: Int) {
             val title = if (step > 0) {
-                s("$step · Supabase kamu", "$step · Your Supabase")
+                s("$step · Server room", "$step · Room server")
             } else {
-                s("Supabase kamu", "Your Supabase")
+                s("Server room", "Room server")
             }
             content.addView(sectionTitle(title))
             if (!setupExpanded && sharedUrl.isNotEmpty() &&
@@ -5202,8 +5329,8 @@ class MainActivity : AppCompatActivity() {
                 content.addView(
                     wrapLabel(
                         s(
-                            "✓ Tersimpan: $sharedUrl",
-                            "✓ Saved: $sharedUrl"
+                            "✓ ${roomServerLabel(sharedUrl)}: $sharedUrl",
+                            "✓ ${roomServerLabel(sharedUrl)}: $sharedUrl"
                         ),
                         color = ink
                     )
@@ -5566,6 +5693,49 @@ class MainActivity : AppCompatActivity() {
             val url = normalizeSupabaseUrl(invite.url)
                 ?.ifEmpty { sharedUrl } ?: sharedUrl
             val anon = invite.anon.ifEmpty { sharedAnon }
+            // Link undangan lama yang menunjuk Supabase: jangan
+            // langsung dipakai. Tanya dulu; pilihan yang disorot
+            // tunnel ke server lokal, token undangan tetap sama.
+            if (isSupabaseRoomUrl(invite.url)) {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle(
+                        s(
+                            "⚠ Link undangan menunjuk Supabase lama",
+                            "⚠ Invite link points at the old Supabase"
+                        )
+                    )
+                    .setMessage(
+                        s(
+                            "Link undangan ini menunjuk Supabase lama (${roomServerLabel(url)}). Room sekarang berjalan di server lokal lewat tunnel ($TUNNEL_ROOM_URL). Pakai tunnel dengan token undangan yang sama persis, atau tetap gabung lewat Supabase lama?",
+                            "This invite link points at the old Supabase (${roomServerLabel(url)}). Rooms now run on the local server through the tunnel ($TUNNEL_ROOM_URL). Use the tunnel with the exact same invite token, or still join through the old Supabase?"
+                        )
+                    )
+                    .setNegativeButton(s("Batal", "Cancel"), null)
+                    .setNeutralButton(
+                        s("Tetap Supabase lama", "Keep old Supabase")
+                    ) { _, _ ->
+                        joinRoomResolved(invite, name, url, anon)
+                    }
+                    .setPositiveButton(
+                        s("Pakai tunnel lokal", "Use local tunnel")
+                    ) { _, _ ->
+                        val (u, a) = resolveImportedRoomServer(
+                            url, anon, useLocal = true
+                        )
+                        joinRoomResolved(invite, name, u, a)
+                    }
+                    .show()
+                return
+            }
+            joinRoomResolved(invite, name, url, anon)
+        }
+
+        private fun joinRoomResolved(
+            invite: ParsedInvite,
+            name: String,
+            url: String,
+            anon: String
+        ) {
             if (url.isEmpty() || anon.isEmpty()) {
                 setupExpanded = true
                 setStatus(
@@ -5617,8 +5787,11 @@ class MainActivity : AppCompatActivity() {
                     room.mode = optStringAny(json, "mode")
                         .ifBlank { room.mode }
                     room.closed = roomClosedFromInfo(json)
-                    room.url = normalizeSupabaseUrl(invite.url).orEmpty()
-                    room.anon = invite.anon
+                    // Server terpilih (bisa hasil pengalihan dari
+                    // Supabase lama ke tunnel), bukan URL mentah
+                    // di link lama.
+                    room.url = if (invite.url.isNotEmpty()) url else ""
+                    room.anon = if (invite.url.isNotEmpty()) anon else ""
                     joinLink = ""
                     joinName = ""
                     persistAll()

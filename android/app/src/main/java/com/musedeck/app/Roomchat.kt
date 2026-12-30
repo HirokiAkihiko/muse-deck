@@ -310,6 +310,103 @@ fun isPrivateHttpHost(host: String): Boolean {
         (a == 169 && b == 254)
 }
 
+// ---- Server room: lokal/tunnel vs Supabase lama (drama18) ----
+// Room sekarang berjalan di server sendiri: PC bicara ke server
+// lokal di mesin yang sama, HP lewat tunnel HTTPS ke server yang
+// sama. Supabase lama tetap didukung, tapi tidak boleh lagi
+// kepakai diam-diam: instalasi baru default tunnel, backup atau
+// link undangan yang menunjuk *.supabase.co wajib ditanyakan
+// dulu (pilihan yang disorot: tunnel). Cermin src/room-server.ts.
+
+/** Server lokal di mesin PC/VPS yang sama. */
+const val PC_LOCAL_ROOM_URL = "http://127.0.0.1:8787"
+
+/** Tunnel HTTPS ke server lokal yang sama, default Android. */
+const val TUNNEL_ROOM_URL =
+    "https://room-ddec65d8.hirokiakihiko.web.id"
+
+/** Anon key server lokal/tunnel (bukan rahasia). */
+const val LOCAL_ROOM_ANON = "lokal"
+
+enum class RoomServerKind { LOKAL, TUNNEL, SUPABASE, KUSTOM, KOSONG }
+
+private fun roomServerHost(url: String): String =
+    url.trim().substringAfter("://", "")
+        .substringBefore('/').substringBefore(':')
+        .substringAfter('@').lowercase(Locale.US)
+
+fun roomServerKind(url: String): RoomServerKind {
+    val host = roomServerHost(url)
+    return when {
+        host.isEmpty() -> RoomServerKind.KOSONG
+        host == "127.0.0.1" || host == "localhost" || host == "::1" ->
+            RoomServerKind.LOKAL
+        host == roomServerHost(TUNNEL_ROOM_URL) ->
+            RoomServerKind.TUNNEL
+        host == "supabase.co" || host.endsWith(".supabase.co") ->
+            RoomServerKind.SUPABASE
+        else -> RoomServerKind.KUSTOM
+    }
+}
+
+fun isSupabaseRoomUrl(url: String): Boolean =
+    roomServerKind(url) == RoomServerKind.SUPABASE
+
+/** Label server yang dipakai, ditampilkan jelas di UI. */
+fun roomServerLabel(url: String): String {
+    val host = roomServerHost(url)
+    return when (roomServerKind(url)) {
+        RoomServerKind.LOKAL -> "Server lokal ($host:8787)"
+        RoomServerKind.TUNNEL -> "Tunnel ke server lokal ($host)"
+        RoomServerKind.SUPABASE -> "Supabase lama ($host)"
+        RoomServerKind.KUSTOM -> "Server kustom ($host)"
+        RoomServerKind.KOSONG -> "Server room belum diatur"
+    }
+}
+
+/** True bila satu saja URL menunjuk Supabase lama: wajib tanya. */
+fun roomUrlsNeedServerChoice(urls: Iterable<String>): Boolean =
+    urls.any { isSupabaseRoomUrl(it) }
+
+/**
+ * Putuskan url/anon hasil import backup atau join link undangan
+ * di Android. Lokal/tunnel/kustom dipakai apa adanya; Supabase +
+ * pilihan lokal dialihkan ke tunnel (token tidak berubah);
+ * Supabase + tetap dipakai apa adanya; kosong = default tunnel.
+ */
+fun resolveImportedRoomServer(
+    url: String,
+    anon: String,
+    useLocal: Boolean
+): Pair<String, String> = when {
+    roomServerKind(url) == RoomServerKind.KOSONG ->
+        TUNNEL_ROOM_URL to LOCAL_ROOM_ANON
+    isSupabaseRoomUrl(url) && useLocal ->
+        TUNNEL_ROOM_URL to LOCAL_ROOM_ANON
+    else -> url.trim() to anon.trim()
+}
+
+/**
+ * Arahkan ulang link undangan ke server lain, token sama persis.
+ * Link tidak terbaca dikembalikan apa adanya.
+ */
+fun retargetInviteLink(
+    link: String,
+    url: String,
+    anon: String
+): String {
+    val invite = parseInviteLink(link) ?: return link
+    val rebuilt = buildInviteLink(
+        invite.room, invite.name, invite.token, url, anon,
+        invite.title
+    )
+    // Mode setup (mode=both dll) dipertahankan.
+    val mode = Regex("[?&]mode=([^&]*)").find(link)
+        ?.groupValues?.get(1).orEmpty()
+    return if (mode.isEmpty()) rebuilt
+    else inviteLinkWithMode(rebuilt, urlDecode(mode))
+}
+
 /** The secret/service_role key must never enter this app. */
 fun isSecretSupabaseKey(key: String): Boolean {
     val lower = key.lowercase(Locale.US)

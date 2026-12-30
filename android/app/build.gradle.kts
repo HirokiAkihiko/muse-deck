@@ -26,8 +26,8 @@ android {
         applicationId = "com.musedeck.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 38
-        versionName = "0.5.0-drama17"
+        versionCode = 39
+        versionName = "0.5.0-drama18"
     }
 
     signingConfigs {

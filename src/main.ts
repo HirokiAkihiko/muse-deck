@@ -4,6 +4,10 @@ import { PROVIDERS, providerById } from "./providers";
 import { applyStaticI18n, setUiLanguage, t, uiLanguage, type UiLanguage } from "./i18n";
 import { copyTextToClipboard, initRoomchat, reloadRoomchatFromStorage } from "./roomchat";
 import { androidRoomsToDesktop, desktopRoomsToAndroid } from "./timdrama-backup-rooms";
+import {
+  defaultRoomServer, resolveImportedRoomServer, roomServerLabel,
+  roomUrlsNeedServerChoice,
+} from "./room-server";
 import { renderDramaPage, toAndroidPrefs, fromAndroidPrefs, saveDramaState, loadDramaState, type DramaPageHandle } from "./drama";
 import "./drama.css";
 import { shouldShowWhatsNew, WHATS_NEW_VERSION } from "./whatsnew";
@@ -715,17 +719,46 @@ function roomchatForBackup(): Record<string, unknown> {
   const saved = desktopRoomsToAndroid(store.rooms);
   let aiActivated = "{}";
   try { aiActivated = localStorage.getItem("muse-deck.roomchat.drama.aiActivated") || "{}"; } catch { /* keep */ }
+  const d = defaultRoomServer("pc");
   return {
-    url: String(store.url ?? ""), anon: String(store.anon ?? ""),
+    url: String(store.url ?? "") || d.url,
+    anon: String(store.anon ?? "") || d.anon,
     draft: "", aiActivated, roomsJson: JSON.stringify(saved),
   };
 }
 
-function seedRoomchatFromBackup(roomchat: Record<string, unknown>) {
-  const url = String(roomchat.url ?? "");
-  const anon = String(roomchat.anon ?? "");
+function seedRoomchatFromBackup(
+  roomchat: Record<string, unknown>, useLocal = true,
+) {
+  // Backup yang menunjuk Supabase lama tidak langsung dipakai:
+  // pengguna memilih dulu (dialog di applyTimdramaImportResult),
+  // pilihan yang disorot server lokal. Backup lokal/tunnel
+  // dipakai apa adanya. Token room tidak berubah.
   let saved: unknown = [];
   try { saved = JSON.parse(String(roomchat.roomsJson ?? "[]")); } catch { saved = []; }
+  let resolved = resolveImportedRoomServer(
+    String(roomchat.url ?? ""), String(roomchat.anon ?? ""),
+    useLocal, "pc");
+  if (!useLocal && Array.isArray(saved) &&
+      !roomServerLabel(resolved.url).startsWith("Supabase lama")) {
+    // Shared sudah lokal/tunnel tapi ada room ber-override
+    // Supabase dan pengguna memilih tetap: pakai Supabase room
+    // itu, jangan diam-diam mengalihkan ke lokal.
+    for (const r of saved) {
+      if (r && typeof r === "object") {
+        const rec = r as Record<string, unknown>;
+        if (roomServerLabel(String(rec.url ?? ""))
+            .startsWith("Supabase lama")) {
+          resolved = {
+            url: String(rec.url), anon: String(rec.anon ?? ""),
+          };
+          break;
+        }
+      }
+    }
+  }
+  const url = resolved.url;
+  const anon = resolved.anon;
   // Exact token reuse: importing on PC must not rotate the
   // phone's owner/member tokens (see timdrama-backup-rooms.ts).
   const rooms = androidRoomsToDesktop(saved, url, anon);
@@ -752,7 +785,43 @@ async function applyTimdramaImportResult(res: Record<string, unknown>) {
       res.drama as Record<string, unknown>));
   }
   if (res.roomchat && typeof res.roomchat === "object") {
-    seedRoomchatFromBackup(res.roomchat as Record<string, unknown>);
+    const roomchat = res.roomchat as Record<string, unknown>;
+    // Kumpulkan semua URL server di backup (bersama + per-room):
+    // satu saja menunjuk Supabase lama = wajib tanya dulu.
+    const urls = [String(roomchat.url ?? "")];
+    try {
+      const saved = JSON.parse(String(roomchat.roomsJson ?? "[]"));
+      if (Array.isArray(saved)) {
+        for (const r of saved) {
+          if (r && typeof r === "object") {
+            urls.push(String((r as Record<string, unknown>).url ?? ""));
+          }
+        }
+      }
+    } catch { /* roomsJson rusak: URL bersama saja yang dicek */ }
+    if (roomUrlsNeedServerChoice(urls)) {
+      const supabaseUrl = urls.find(
+        (u) => roomServerLabel(u).startsWith("Supabase lama")) ?? "";
+      // Akun/sesi sudah dipulihkan backend; yang dipilih di sini
+      // hanya alamat server room. Menutup dialog = server lokal
+      // (pilihan yang disorot), bukan diam-diam Supabase.
+      const useLocal = await new Promise<boolean>((resolve) => {
+        showModal({
+          title: "⚠ Backup menunjuk Supabase lama",
+          bodyHtml: `<p>Backup ini menunjuk <b>Supabase lama</b> (${roomServerLabel(supabaseUrl)}). Room sekarang berjalan di <b>server lokal</b> (${defaultRoomServer("pc").url}).</p><p>Pakai server lokal dengan token room yang sama persis, atau tetap pakai Supabase lama? Menutup dialog ini berarti pakai server lokal.</p>`,
+          okLabel: "Pakai server lokal",
+          extraLabel: "Tetap Supabase lama",
+          cancelLabel: "Pakai server lokal",
+          focusOk: true,
+          onOk: () => resolve(true),
+          onExtra: () => resolve(false),
+          onCancel: () => resolve(true),
+        });
+      });
+      seedRoomchatFromBackup(roomchat, useLocal);
+    } else {
+      seedRoomchatFromBackup(roomchat, true);
+    }
   }
   // The Room page loaded its store at startup; reload it
   // from the seeded localStorage or it renders the empty
@@ -764,12 +833,12 @@ async function applyTimdramaImportResult(res: Record<string, unknown>) {
       loadDramaState().roleAssignments ?? {}).length;
   } catch { /* keep 0 */ }
   if (!roomCheck.supabase || roomCheck.rooms === 0) {
-    toast(`⚠ Backup terimpor (${res.accounts ?? 0} akun) tapi room/Supabase kosong di file backup — ekspor ulang dari HP sesudah room Drama terbuka, lalu impor lagi.`);
+    toast(`⚠ Backup terimpor (${res.accounts ?? 0} akun) tapi room kosong di file backup — ekspor ulang dari HP sesudah room Drama terbuka, lalu impor lagi. Server room: ${roomServerLabel(roomCheck.url)}.`);
   }
   const applied = Array.isArray(res.cookiesApplied) ? res.cookiesApplied : [];
   const stored = Array.isArray(res.cookiesStored) ? res.cookiesStored : [];
   const failed = Array.isArray(res.cookiesFailed) ? res.cookiesFailed : [];
-  toast(`✅ Backup dipulihkan & terverifikasi: ${res.accounts ?? 0} akun, ${roomCheck.rooms} room, Supabase ${roomCheck.supabase ? "terisi" : "KOSONG"}, ${rolesAssigned} peran ditugaskan. Cookie sesi: ${applied.length} langsung aktif, ${stored.length} tersimpan (aktif saat akun dibuka)${failed.length ? `, ${failed.length} gagal (${failed.join(", ")})` : ""}.`);
+  toast(`✅ Backup dipulihkan & terverifikasi: ${res.accounts ?? 0} akun, ${roomCheck.rooms} room, server ${roomServerLabel(roomCheck.url)}, ${rolesAssigned} peran ditugaskan. Cookie sesi: ${applied.length} langsung aktif, ${stored.length} tersimpan (aktif saat akun dibuka)${failed.length ? `, ${failed.length} gagal (${failed.join(", ")})` : ""}.`);
   try { render(await invoke<Snapshot>("get_snapshot")); } catch { /* state-changed will catch up */ }
   dramaHandle?.refresh();
 }
@@ -882,6 +951,8 @@ interface ModalOptions {
   /** Optional third action button between Cancel and OK. */
   extraLabel?: string;
   onExtra?: () => void | Promise<void>;
+  /** Focus OK instead of Cancel (safe-default choice dialogs). */
+  focusOk?: boolean;
   /** Runs when Cancel is chosen, before the modal closes. */
   onCancel?: () => void | Promise<void>;
   wide?: boolean;
@@ -1197,6 +1268,8 @@ function showModal(options: ModalOptions) {
     input.select();
   } else if (bodyField) {
     bodyField.focus();
+  } else if (options.focusOk) {
+    ok.focus();
   } else if (options.cancelLabel !== null) {
     cancel.focus();
   } else {

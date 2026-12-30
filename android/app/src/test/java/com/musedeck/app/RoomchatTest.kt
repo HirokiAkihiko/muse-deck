@@ -916,4 +916,99 @@ class AiActivationTest {
             )
         )
     }
+
+    // drama18: default tunnel, backup/invite Supabase lama wajib
+    // ditanyakan, pengalihan mempertahankan token.
+    @org.junit.Test
+    fun roomServerKindAndLabel() {
+        org.junit.Assert.assertEquals(
+            RoomServerKind.LOKAL, roomServerKind(PC_LOCAL_ROOM_URL)
+        )
+        org.junit.Assert.assertEquals(
+            RoomServerKind.TUNNEL, roomServerKind(TUNNEL_ROOM_URL)
+        )
+        org.junit.Assert.assertEquals(
+            RoomServerKind.SUPABASE,
+            roomServerKind("https://abcd.supabase.co")
+        )
+        org.junit.Assert.assertEquals(
+            RoomServerKind.KUSTOM,
+            roomServerKind("https://room.example.com")
+        )
+        org.junit.Assert.assertEquals(
+            RoomServerKind.KOSONG, roomServerKind("")
+        )
+        org.junit.Assert.assertTrue(
+            roomServerLabel("https://abcd.supabase.co")
+                .contains("Supabase lama")
+        )
+        org.junit.Assert.assertTrue(
+            roomServerLabel(TUNNEL_ROOM_URL).contains("Tunnel")
+        )
+        org.junit.Assert.assertFalse(
+            isSupabaseRoomUrl("https://supabase.co.evil.example")
+        )
+    }
+
+    @org.junit.Test
+    fun importedServerChoice() {
+        org.junit.Assert.assertTrue(
+            roomUrlsNeedServerChoice(
+                listOf(TUNNEL_ROOM_URL, "https://abcd.supabase.co")
+            )
+        )
+        org.junit.Assert.assertFalse(
+            roomUrlsNeedServerChoice(
+                listOf(PC_LOCAL_ROOM_URL, TUNNEL_ROOM_URL, "")
+            )
+        )
+        // Pilihan lokal: Supabase dialihkan ke tunnel.
+        org.junit.Assert.assertEquals(
+            TUNNEL_ROOM_URL to LOCAL_ROOM_ANON,
+            resolveImportedRoomServer(
+                "https://abcd.supabase.co", "sb_x", useLocal = true
+            )
+        )
+        // Tetap Supabase: apa adanya.
+        org.junit.Assert.assertEquals(
+            "https://abcd.supabase.co" to "sb_x",
+            resolveImportedRoomServer(
+                "https://abcd.supabase.co", "sb_x", useLocal = false
+            )
+        )
+        // Sudah tunnel: apa adanya apa pun pilihannya.
+        org.junit.Assert.assertEquals(
+            TUNNEL_ROOM_URL to LOCAL_ROOM_ANON,
+            resolveImportedRoomServer(
+                TUNNEL_ROOM_URL, LOCAL_ROOM_ANON, useLocal = false
+            )
+        )
+        // Kosong: default tunnel.
+        org.junit.Assert.assertEquals(
+            TUNNEL_ROOM_URL to LOCAL_ROOM_ANON,
+            resolveImportedRoomServer("", "", useLocal = true)
+        )
+    }
+
+    @org.junit.Test
+    fun retargetInviteKeepsToken() {
+        val old = buildInviteLink(
+            "tim-1", "Manager", "tok-uji",
+            "https://abcd.supabase.co", "sb_x", "Tim"
+        ) + "&mode=both"
+        val moved = retargetInviteLink(
+            old, TUNNEL_ROOM_URL, LOCAL_ROOM_ANON
+        )
+        val parsed = parseInviteLink(moved)
+        org.junit.Assert.assertNotNull(parsed)
+        org.junit.Assert.assertEquals("tok-uji", parsed!!.token)
+        org.junit.Assert.assertEquals("tim-1", parsed.room)
+        org.junit.Assert.assertEquals(TUNNEL_ROOM_URL, parsed.url)
+        org.junit.Assert.assertEquals(LOCAL_ROOM_ANON, parsed.anon)
+        org.junit.Assert.assertTrue(moved.contains("mode=both"))
+        org.junit.Assert.assertEquals(
+            "bukan link",
+            retargetInviteLink("bukan link", TUNNEL_ROOM_URL, "lokal")
+        )
+    }
 }
