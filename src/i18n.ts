@@ -132,6 +132,8 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   roomAiModel: { en: "Model", id: "Model" },
   roomAiAddBoth: { en: "⚡ Add + copy run command (standby + backup check)", id: "⚡ Tambah + salin perintah jalan (standby + cek cadangan)" },
   roomAiCopied: { en: "✓ {name} added. Run command copied — fill in your API key locally, then run it.", id: "✓ {name} ditambah. Perintah jalan tersalin — isi API key-mu secara lokal, lalu jalankan." },
+  roomMonitorMode: { en: "Monitor mode — roles do not run on this device", id: "Mode pemantau — peran tidak dijalankan dari perangkat ini" },
+  roomMonitorBanner: { en: "👁 Monitor mode: this device only watches and sends briefings. Roles run on the worker device.", id: "👁 Mode pemantau: perangkat ini hanya memantau dan mengirim briefing. Peran dijalankan di perangkat pekerja." },
   roomBridgeTitle: { en: "Who joins this room?", id: "Siapa yang ikut room ini?" },
   roomBridgeHint: { en: "Tick an account, copy its setup text, paste it into that account once. It then stands by (replies in seconds) with a backup check every minute. Untick to remove it.", id: "Centang akun, salin teks setup-nya, tempel ke akun itu sekali. Sesudah itu dia standby (balas hitungan detik) dengan cek cadangan tiap 1 menit. Hilangkan centang untuk mengeluarkan." },
   roomBridgeStart: { en: "Start bridge", id: "Mulai jembatan" },

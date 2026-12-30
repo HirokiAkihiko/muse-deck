@@ -5990,6 +5990,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         private fun activateRoleAi(room: SavedRoom, role: DramaRoleDef) {
+            if (monitorMode()) {
+                announce(s(
+                    "👁 Mode pemantau aktif — peran tidak diaktifkan dari HP ini.",
+                    "👁 Monitor mode is on — roles are not activated from this phone."
+                ), error = true)
+                return
+            }
             val account = assignedAccount(role.key)
             if (account == null) {
                 announce(
@@ -6071,7 +6078,38 @@ class MainActivity : AppCompatActivity() {
             if (!started) endBusy()
         }
 
+        private fun monitorMode(): Boolean =
+            prefs.getBoolean("monitor_mode", false)
+
         private fun renderAiActivation(room: SavedRoom) {
+            content.addView(
+                SwitchCompat(this@MainActivity).apply {
+                    setText(s(
+                        "👁 Mode pemantau — peran tidak dijalankan dari HP ini",
+                        "👁 Monitor mode — roles do not run on this phone"
+                    ))
+                    textSize = 16f
+                    setTextColor(ink)
+                    minHeight = dp(52)
+                    isChecked = monitorMode()
+                    setOnCheckedChangeListener { _, on ->
+                        prefs.edit().putBoolean("monitor_mode", on).apply()
+                        toast(s(
+                            if (on) "Mode pemantau aktif: HP ini hanya memantau dan mengirim briefing."
+                            else "Mode pemantau mati: peran bisa diaktifkan dari HP ini.",
+                            if (on) "Monitor mode on: this phone only watches and sends briefings."
+                            else "Monitor mode off: roles can be activated from this phone."
+                        ))
+                        refreshDetail(room, silent = true, initial = false)
+                    }
+                }
+            )
+            if (monitorMode()) {
+                content.addView(wrapLabel(s(
+                    "👁 Mode pemantau aktif — aktivasi peran dimatikan di HP ini. Room tetap bisa dibaca dan briefing tetap bisa dikirim; peran dijalankan di perangkat pekerja (VPS).",
+                    "👁 Monitor mode is on — role activation is disabled on this phone. You can still read the room and send briefings; roles run on the worker device (VPS)."
+                )))
+            }
             content.addView(
                 sectionTitle(
                     s(
@@ -6174,7 +6212,9 @@ class MainActivity : AppCompatActivity() {
                         primary =
                             activation == AiActivation.NOT_ACTIVATED ||
                                 activation == AiActivation.MEMBER_NO_SETUP
-                    ) { activateRoleAi(room, role) }
+                    ) { activateRoleAi(room, role) }.apply {
+                        isEnabled = !monitorMode()
+                    }
                 )
                 content.addView(card)
             }

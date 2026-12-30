@@ -1645,6 +1645,8 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     memberNames: Record<string, string>;
   }
   const LS_BRIDGE = "muse-deck.roomchat.bridge";
+  const LS_MONITOR = "muse-deck.roomchat.monitorMode";
+  const monitorMode = () => localStorage.getItem(LS_MONITOR) === "1";
   const loadBridge = (): Record<string, BridgeCfg> => {
     try {
       const raw = JSON.parse(localStorage.getItem(LS_BRIDGE) || "{}") as
@@ -4097,8 +4099,8 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     const cfg = entry ? bridgeCfg(entry)
       : { on: false, accountIds: [], cursor: 0, memberNames: {} };
     const nonOwner = !!entry && !!role() && role() !== "owner";
-    const blocked = !entry || nonOwner || isClosed();
-    const sig = JSON.stringify([entry?.room, cfg.accountIds, blocked,
+    const blocked = !entry || nonOwner || isClosed() || monitorMode();
+    const sig = JSON.stringify([entry?.room, cfg.accountIds, blocked, monitorMode(),
       getUiLanguage(), getAccounts().map((x) => [x.id, x.name, x.sleeping]),
       entry ? cfg.accountIds.map((id) => entry.links[cfg.memberNames[id] || ""]) : []]);
     if (sig === bridgeSig) return;
@@ -4119,7 +4121,12 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
       return `<div><label class="room-bridge-row"><input type="checkbox" data-bridge-account="${esc(acct.id)}"` +
         `${checked ? " checked" : ""}${disabled ? " disabled" : ""}> ${esc(acct.name)}${note}</label>${card}</div>`;
     }).join("");
-    if (!entry) bridgeStatus(t("roomNeedRoom"));
+    const monBox = document.getElementById("room-monitor-mode") as HTMLInputElement | null;
+    if (monBox) monBox.checked = monitorMode();
+    document.getElementById("room-monitor-banner")
+      ?.classList.toggle("hidden", !monitorMode());
+    if (monitorMode()) bridgeStatus(t("roomMonitorBanner"));
+    else if (!entry) bridgeStatus(t("roomNeedRoom"));
     else if (nonOwner) bridgeStatus(t("roomBridgeOwnerOnly"));
     else if (isClosed()) bridgeStatus(t("roomBridgeClosed"));
     else if (!bridgeMutatingBusy) bridgeStatusLine(entry);
@@ -4135,6 +4142,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     return bridgeMutating;
   }
   async function seatAccount(entry: RoomEntry, accountId: string) {
+    if (monitorMode()) { announce(t("roomMonitorBanner")); return; }
     const account = getAccounts().find((x) => x.id === accountId);
     if (!account) return;
     bridgeStatus(t("roomBridgePreparing", { name: account.name }));
@@ -4166,6 +4174,13 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     saveBridge(entry, { ...cfg, accountIds, on: accountIds.length > 0 });
     if (account) announce(t("roomBridgeRemoved", { name: account.name }));
   }
+  document.getElementById("room-monitor-mode")
+    ?.addEventListener("change", (ev) => {
+      const on = (ev.target as HTMLInputElement).checked;
+      localStorage.setItem(LS_MONITOR, on ? "1" : "0");
+      bridgeSig = ""; renderAll();
+      announce(t(on ? "roomMonitorBanner" : "roomSetupOff"));
+    });
   $("room-bridge-accounts").addEventListener("change", (ev) => {
     const box = (ev.target as HTMLElement).closest<HTMLInputElement>("[data-bridge-account]");
     const entry = active();
