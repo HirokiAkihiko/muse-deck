@@ -14,7 +14,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getUiLanguage, t } from "./i18n";
 import {
   agentInviteServer, defaultRoomServer, inviteLinkServerUrl,
-  isAcceptableRoomAnon,
+  isAcceptableRoomAnon, monitorModeServer,
   isSupabaseRoomUrl, resolveImportedRoomServer, retargetInviteLink,
   roomRpcUsesBackend, roomServerLabel,
 } from "./room-server";
@@ -1417,6 +1417,16 @@ export function migrateRoomStore(raw: unknown): RoomStore {
   }
   if (!store.lastName && store.rooms.length) store.lastName = store.rooms[0].name;
   return store;
+}
+
+/** True bila ada room tersimpan di perangkat ini — startup
+ *  membuka panel room sendiri (VPS pekerja / pemantau tidak
+ *  boleh bengong menunggu klik). */
+export function hasSavedRoom(): boolean {
+  try {
+    return migrateRoomStore(
+      JSON.parse(localStorage.getItem(LS) || "{}")).rooms.length > 0;
+  } catch { return false; }
 }
 
 function loadStore(): RoomStore {
@@ -3458,7 +3468,10 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   async function poll(force = false) {
     const entry = active();
     if (pollBusy || !store.url || !store.anon || !entry) return;
-    if (!force && !bridgeCfg(entry).on && $("panel-room").classList.contains("hidden")) return;
+    // Polling jalan terus walau panel room tersembunyi / jendela
+    // di tray: perangkat pekerja dan pemantau tidak boleh bengong
+    // hanya karena room tidak sedang dilihat. Presence heartbeat
+    // di bawah menjaga status online tetap jujur.
     pollBusy = true;
     const stillActive = () => active() === entry;
     try {
@@ -4249,8 +4262,24 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     ?.addEventListener("change", (ev) => {
       const on = (ev.target as HTMLInputElement).checked;
       localStorage.setItem(LS_MONITOR, on ? "1" : "0");
+      // Pemantau = memantau dari luar mesin pekerja: URL otomatis
+      // ke tunnel, tanpa setting manual. Mati = pekerja lagi:
+      // kembali ke server lokal. Server kustom tidak ditimpa
+      // (monitorModeServer). Token room tidak berubah.
+      const next = monitorModeServer(on, store.url, store.anon);
+      if (next.changed) {
+        store.url = next.url; store.anon = next.anon; persist();
+        fillSupabaseFields();
+        connState = "saved"; renderConn();
+        saveStatus(t("roomSaved"));
+        resetRoomView();
+      }
       bridgeSig = ""; renderAll();
-      announce(t(on ? "roomMonitorBanner" : "roomSetupOff"));
+      announce(`${t(on ? "roomMonitorBanner" : "roomSetupOff")} ` +
+        t("roomMonitorServer", {
+          label: roomServerLabel(store.url), url: store.url,
+        }));
+      if (next.changed && active()) void poll(true);
     });
   $("room-bridge-accounts").addEventListener("change", (ev) => {
     const box = (ev.target as HTMLElement).closest<HTMLInputElement>("[data-bridge-account]");

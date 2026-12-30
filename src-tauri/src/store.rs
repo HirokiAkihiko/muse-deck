@@ -150,9 +150,12 @@ pub struct State {
     /// Check GitHub Releases for a newer version on startup.
     #[serde(default = "default_true")]
     pub check_updates: bool,
-    /// Close button hides to tray instead of quitting (opt-in;
-    /// default off so closing the window behaves as expected).
-    #[serde(default)]
+    /// Close button hides to tray instead of quitting. Default
+    /// ON: Tim Drama runs in the background (VPS worker / monitor)
+    /// so closing the window must not stop the room; quitting for
+    /// real is the tray menu's Quit. An explicit saved false from
+    /// an older install is still respected.
+    #[serde(default = "default_true")]
     pub close_to_tray: bool,
     /// Global hotkey that toggles the VPN: "ctrl+alt+v" |
     /// "ctrl+shift+v" | "alt+v" | "off".
@@ -387,7 +390,7 @@ impl Default for State {
             isolation: IsolationSettings::default(),
             zoom: 1.0,
             check_updates: true,
-            close_to_tray: false,
+            close_to_tray: true,
             hotkey: default_hotkey(),
             lock_enabled: false,
             lock_hash: None,

@@ -123,6 +123,36 @@ export function resolveImportedRoomServer(
 }
 
 /**
+ * Toggle Mode pemantau PC: menyalakan = perangkat ini memantau
+ * dari luar mesin pekerja, jadi URL otomatis menembak tunnel
+ * (anon lokal) tanpa setting manual. Mematikan = perangkat ini
+ * pekerja lagi, URL kembali ke server lokal 127.0.0.1:8787.
+ * Hanya pasangan lokal/tunnel yang berpindah otomatis (plus
+ * Supabase lama/kosong yang memang harus pindah ke lokal):
+ * server kustom yang sengaja diatur pengguna tidak pernah
+ * ditimpa toggle ini. Di VPS pekerja toggle yang tidak sengaja
+ * menyala pun aman: peran terblokir selama pemantau nyala, dan
+ * mematikannya mengembalikan persis ke server lokal.
+ */
+export function monitorModeServer(
+  on: boolean,
+  url: string,
+  anon: string,
+): { url: string; anon: string; changed: boolean } {
+  const kind = roomServerKind(url);
+  if (on) {
+    if (kind === "tunnel" || kind === "kustom") {
+      return { url: url.trim(), anon: anon.trim(), changed: false };
+    }
+    return { url: TUNNEL_ROOM_URL, anon: LOCAL_ROOM_ANON, changed: true };
+  }
+  if (kind === "tunnel") {
+    return { url: PC_LOCAL_ROOM_URL, anon: LOCAL_ROOM_ANON, changed: true };
+  }
+  return { url: url.trim(), anon: anon.trim(), changed: false };
+}
+
+/**
  * Alamat server yang boleh dibawa link undangan/setup agen.
  * Undangan ditempel ke akun Muse agen, dan poller-nya berjalan
  * di luar mesin ini — 127.0.0.1 di sana bukan VPS ini, jadi

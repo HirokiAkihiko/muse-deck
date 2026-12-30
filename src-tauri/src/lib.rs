@@ -952,11 +952,11 @@ fn emit_state(app: &AppHandle) {
     let snap = snapshot(app);
     if let Some(tray) = app.tray_by_id("main") {
         let status = if snap.locked {
-            "Muse Deck — locked".to_string()
+            "Tim Drama Muse — terkunci, tetap jalan di latar belakang".to_string()
         } else {
             match snap.phase {
                 Phase::Connected => format!(
-                    "Muse Deck — {} connected{}",
+                    "Tim Drama Muse — {} tersambung, jalan di latar belakang{}",
                     match snap.route.kind_label() {
                         "manual" => "proxy",
                         "xray" => "VLESS/VMess",
@@ -968,9 +968,9 @@ fn emit_state(app: &AppHandle) {
                         .map(|ip| format!(" ({ip})"))
                         .unwrap_or_default()
                 ),
-                Phase::Connecting => "Muse Deck — connecting…".to_string(),
-                Phase::Failed => "Muse Deck — route blocked (fail-closed)".to_string(),
-                Phase::Off => "Muse Deck — Direct".to_string(),
+                Phase::Connecting => "Tim Drama Muse — menyambung…".to_string(),
+                Phase::Failed => "Tim Drama Muse — rute terblokir (fail-closed)".to_string(),
+                Phase::Off => "Tim Drama Muse — Direct, jalan di latar belakang".to_string(),
             }
         };
         let _ = tray.set_tooltip(Some(status));
@@ -7235,9 +7235,10 @@ pub fn run() {
                             fit_shell(&app_handle, &window_clone);
                         }
                         tauri::WindowEvent::CloseRequested { api, .. } => {
-                            // Close-to-tray is opt-in (default off):
-                            // only hide instead of quitting when the
-                            // user enabled it and a tray icon exists.
+                            // Close-to-tray defaults ON (background
+                            // worker/monitor): hide instead of
+                            // quitting unless the user turned it off
+                            // in Settings. Tray Quit exits for real.
                             let state = app_handle.state::<AppState>();
                             let close_to_tray = {
                                 let store = state.store.lock().unwrap();
@@ -7279,15 +7280,15 @@ pub fn run() {
             {
                 use tauri::menu::{Menu, MenuItem};
                 use tauri::tray::TrayIconBuilder;
-                let show = MenuItem::with_id(app, "show", "Show Muse Deck", true, None::<&str>);
+                let show = MenuItem::with_id(app, "show", "Buka Tim Drama Muse", true, None::<&str>);
                 let toggle = MenuItem::with_id(app, "toggle-vpn", "Toggle VPN", true, None::<&str>);
-                let lock = MenuItem::with_id(app, "lock", "Lock now", true, None::<&str>);
-                let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>);
+                let lock = MenuItem::with_id(app, "lock", "Kunci sekarang", true, None::<&str>);
+                let quit = MenuItem::with_id(app, "quit", "Keluar (berhenti total)", true, None::<&str>);
                 if let (Ok(show), Ok(toggle), Ok(lock), Ok(quit)) = (show, toggle, lock, quit) {
                     if let Ok(menu) = Menu::with_items(app, &[&show, &toggle, &lock, &quit]) {
                         let mut tray = TrayIconBuilder::with_id("main")
                             .menu(&menu)
-                            .tooltip("Muse Deck")
+                            .tooltip("Tim Drama Muse — jalan di latar belakang")
                             .on_menu_event(|app, event| match event.id().as_ref() {
                                 "show" => show_main_window(app),
                                 "toggle-vpn" => toggle_vpn(app),

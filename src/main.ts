@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { PROVIDERS, providerById } from "./providers";
 import { applyStaticI18n, setUiLanguage, t, uiLanguage, type UiLanguage } from "./i18n";
-import { copyTextToClipboard, initRoomchat, reloadRoomchatFromStorage } from "./roomchat";
+import { copyTextToClipboard, hasSavedRoom, initRoomchat, reloadRoomchatFromStorage } from "./roomchat";
 import { androidRoomsToDesktop, desktopRoomsToAndroid } from "./timdrama-backup-rooms";
 import {
   defaultRoomServer, resolveImportedRoomServer, roomServerLabel,
@@ -5794,6 +5794,10 @@ async function main() {
   });
   const initial = await invoke<Snapshot>("get_snapshot");
   render(initial);
+  // Room tersimpan = perangkat pekerja/pemantau: buka panel room
+  // sendiri saat aplikasi menyala (auto-start VPS tidak menunggu
+  // klik). Instalasi baru/onboarding tetap urutan lama.
+  if (!initial.needsOnboarding && hasSavedRoom()) setPanel("room");
   if (initial.needsOnboarding) {
     // First run ever: language first (big, clear), then the tour in
     // that language. Existing users updating never see this.

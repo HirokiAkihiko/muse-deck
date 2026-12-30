@@ -9,6 +9,7 @@ import {
   PC_LOCAL_ROOM_URL, TUNNEL_ROOM_URL, LOCAL_ROOM_ANON,
   agentInviteServer,
   defaultRoomServer, inviteLinkServerUrl, isAcceptableRoomAnon,
+  monitorModeServer,
   isSupabaseRoomUrl, resolveImportedRoomServer, retargetInviteLink,
   roomRpcUsesBackend, roomServerKind, roomServerLabel,
   roomUrlsNeedServerChoice,
@@ -186,5 +187,53 @@ assert.match(act, /confirmRotateRoleToken/);
 assert.match(act, /roomchat_presence/);
 assert.match(act, /ganti setup lama room ini/);
 ok("aktivasi: rotasi pemulihan, guard pemantau, setup ganti lama");
+
+// Toggle Mode pemantau PC (0.5.22): nyala otomatis menembak
+// tunnel tanpa setting manual, mati kembali ke server lokal.
+// Server kustom tidak pernah ditimpa; VPS pekerja yang tidak
+// sengaja menyalakan pemantau pulih persis ke lokal saat mati.
+assert.deepEqual(monitorModeServer(true, PC_LOCAL_ROOM_URL, "lokal"),
+  { url: TUNNEL_ROOM_URL, anon: "lokal", changed: true });
+assert.deepEqual(monitorModeServer(true, "http://localhost:8787", "lokal"),
+  { url: TUNNEL_ROOM_URL, anon: "lokal", changed: true });
+assert.deepEqual(
+  monitorModeServer(true, "https://abcd.supabase.co", "sb_x"),
+  { url: TUNNEL_ROOM_URL, anon: "lokal", changed: true });
+assert.deepEqual(monitorModeServer(true, "", ""),
+  { url: TUNNEL_ROOM_URL, anon: "lokal", changed: true });
+assert.deepEqual(monitorModeServer(true, TUNNEL_ROOM_URL, "lokal"),
+  { url: TUNNEL_ROOM_URL, anon: "lokal", changed: false });
+assert.deepEqual(
+  monitorModeServer(true, "https://room.example.com", "kunci-kustom-123456"),
+  { url: "https://room.example.com", anon: "kunci-kustom-123456",
+    changed: false });
+assert.deepEqual(monitorModeServer(false, TUNNEL_ROOM_URL, "lokal"),
+  { url: PC_LOCAL_ROOM_URL, anon: "lokal", changed: true });
+assert.deepEqual(monitorModeServer(false, PC_LOCAL_ROOM_URL, "lokal"),
+  { url: PC_LOCAL_ROOM_URL, anon: "lokal", changed: false });
+assert.deepEqual(
+  monitorModeServer(false, "https://room.example.com", "kunci-kustom-123456"),
+  { url: "https://room.example.com", anon: "kunci-kustom-123456",
+    changed: false });
+assert.deepEqual(
+  monitorModeServer(false, "https://abcd.supabase.co", "sb_x"),
+  { url: "https://abcd.supabase.co", anon: "sb_x", changed: false });
+// Bolak-balik toggle dari lokal pulih persis, anon tetap lokal.
+const onOnce = monitorModeServer(true, PC_LOCAL_ROOM_URL, "lokal");
+assert.deepEqual(monitorModeServer(false, onOnce.url, onOnce.anon),
+  { url: PC_LOCAL_ROOM_URL, anon: "lokal", changed: true });
+// Wiring handler: toggle menerapkan monitorModeServer, persist,
+// segarkan kolom setting + label, umumkan server sekarang.
+assert.match(roomchatTs,
+  /const next = monitorModeServer\(on, store\.url, store\.anon\);/);
+assert.match(roomchatTs,
+  /store\.url = next\.url; store\.anon = next\.anon; persist\(\);/);
+assert.match(roomchatTs, /fillSupabaseFields\(\);\s*\n\s*connState = "saved"; renderConn\(\);/);
+assert.match(roomchatTs, /t\("roomMonitorServer"/);
+assert.match(roomchatTs, /if \(next\.changed && active\(\)\) void poll\(true\);/);
+const i18nTs = read("src/i18n.ts");
+assert.match(i18nTs, /server otomatis ke tunnel; mati = kembali ke server lokal/);
+assert.match(i18nTs, /roomMonitorServer:/);
+ok("toggle pemantau PC: nyala ke tunnel, mati ke lokal, kustom aman");
 
 console.log(`\n${passed} passed`);
