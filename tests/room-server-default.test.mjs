@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   PC_LOCAL_ROOM_URL, TUNNEL_ROOM_URL, LOCAL_ROOM_ANON,
+  agentInviteServer,
   defaultRoomServer, inviteLinkServerUrl, isAcceptableRoomAnon,
   isSupabaseRoomUrl, resolveImportedRoomServer, retargetInviteLink,
   roomRpcUsesBackend, roomServerKind, roomServerLabel,
@@ -72,12 +73,23 @@ const moved = retargetInviteLink(oldLink, PC_LOCAL_ROOM_URL, "lokal");
 const u = new URL(moved);
 assert.equal(u.searchParams.get("token"), "tok-uji");
 assert.equal(u.searchParams.get("room"), "tim-1");
-assert.equal(u.searchParams.get("url"), PC_LOCAL_ROOM_URL);
+// Undangan tidak boleh beralamat 127.0.0.1: poller agen di
+// akun Muse berjalan di luar VPS, loopback di sana bukan
+// server ini. Target lokal selalu diwakili tunnel-nya.
+assert.equal(u.searchParams.get("url"), TUNNEL_ROOM_URL);
 assert.equal(u.searchParams.get("anon"), "lokal");
 assert.equal(u.searchParams.get("mode"), "both");
 assert.equal(retargetInviteLink("bukan link", PC_LOCAL_ROOM_URL, "lokal"),
   "bukan link");
-ok("invite dialihkan ke lokal, token/mode sama persis");
+ok("invite lama dialihkan ke tunnel, token/mode sama persis");
+assert.deepEqual(agentInviteServer(PC_LOCAL_ROOM_URL, "lokal"),
+  { url: TUNNEL_ROOM_URL, anon: "lokal" });
+assert.deepEqual(
+  agentInviteServer("https://abcd.supabase.co", "sb_x"),
+  { url: "https://abcd.supabase.co", anon: "sb_x" });
+assert.deepEqual(agentInviteServer(TUNNEL_ROOM_URL, "lokal"),
+  { url: TUNNEL_ROOM_URL, anon: "lokal" });
+ok("agentInviteServer: lokal jadi tunnel, lain apa adanya");
 
 // Anon lokal pendek diterima hanya di server lokal/tunnel.
 assert.ok(isAcceptableRoomAnon(PC_LOCAL_ROOM_URL, "lokal"));
@@ -134,5 +146,20 @@ const roomchatTs = read("src/roomchat.ts");
 assert.match(roomchatTs, /if \(roomRpcUsesBackend\(store\.url\)\)/);
 assert.ok(!roomchatTs.includes("localhost|127"));
 ok("RPC http termasuk loopback lewat backend Rust, https fetch");
+
+// Aktivasi peran sembuh sendiri: token tidak cocok -> satu
+// konfirmasi rotasi + setup baru, bukan buntu Advanced.
+// Mode pemantau memblokir aktivasi PC seperti Android, dan
+// teks setup menyuruh mengganti setup lama.
+assert.match(roomchatTs, /roomchat_rotate_token/);
+assert.match(roomchatTs, /Ganti token \+ siapkan setup/);
+assert.match(roomchatTs,
+  /if \(monitorMode\(\)\) \{ announce\(t\("roomMonitorBanner"\)\); return; \}/);
+assert.match(roomchatTs, /ganti setup lama room ini/);
+assert.match(roomchatTs, /agentInviteServer\(store\.url, store\.anon\)/);
+assert.match(act, /confirmRotateRoleToken/);
+assert.match(act, /roomchat_presence/);
+assert.match(act, /ganti setup lama room ini/);
+ok("aktivasi: rotasi pemulihan, guard pemantau, setup ganti lama");
 
 console.log(`\n${passed} passed`);

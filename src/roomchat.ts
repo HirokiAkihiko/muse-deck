@@ -13,7 +13,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getUiLanguage, t } from "./i18n";
 import {
-  defaultRoomServer, inviteLinkServerUrl, isAcceptableRoomAnon,
+  agentInviteServer, defaultRoomServer, inviteLinkServerUrl,
+  isAcceptableRoomAnon,
   isSupabaseRoomUrl, resolveImportedRoomServer, retargetInviteLink,
   roomRpcUsesBackend, roomServerLabel,
 } from "./room-server";
@@ -210,8 +211,8 @@ export function setupInstruction(
       ? "standby replies in seconds + a backup check every minute"
       : mode === "fast" ? "Fast mode" : "Saver mode";
   return lang === "id"
-    ? `Ikut roomchat sebagai "${memberName}" (${label}): baca ${skill} lalu pasang dari link undangan ini (rahasia): ${link}`
-    : `Join the roomchat as "${memberName}" (${label}): read ${skill} and install from this invite link (secret): ${link}`;
+    ? `Ikut roomchat sebagai "${memberName}" (${label}): baca ${skill} lalu pasang dari link ini (rahasia, ganti setup lama room ini): ${link}`
+    : `Join the roomchat as "${memberName}" (${label}): read ${skill} and install from this link (secret, replace any old setup for this room): ${link}`;
 }
 
 /** One-line excerpt for a quoted reply chip / quote block. */
@@ -1768,8 +1769,12 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     t(m === "chain" ? "roomModeChain" : m === "single" ? "roomModeSingle" : "roomModeParallel");
 
   function inviteLink(entry: RoomEntry, name: string, token: string): string {
-    // Every new invite carries the one both-active setup.
-    return `musedeck://room?room=${encodeURIComponent(entry.room)}&name=${encodeURIComponent(name)}&token=${encodeURIComponent(token)}&url=${encodeURIComponent(store.url)}&anon=${encodeURIComponent(store.anon)}&mode=both`;
+    // Every new invite carries the one both-active setup, and an
+    // address the invited agent can actually reach: a loopback
+    // invite pasted into an agent account polls the agent's own
+    // machine and never replies, so local rides the tunnel.
+    const target = agentInviteServer(store.url, store.anon);
+    return `musedeck://room?room=${encodeURIComponent(entry.room)}&name=${encodeURIComponent(name)}&token=${encodeURIComponent(token)}&url=${encodeURIComponent(target.url)}&anon=${encodeURIComponent(target.anon)}&mode=both`;
   }
   /** A stored link names its member; after a rename the same
    *  token keeps working under the new name. */
@@ -4813,12 +4818,12 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
         [m.name, m.online, m.note, m.lastSeenAt]),
       entry ? DRAMA_ROLES.map((r) =>
         dramaHasReplied(entry, r.short)) : [],
-      [...dramaBusyRoles],
+      [...dramaBusyRoles], monitorMode(), store.url,
       Math.floor(Date.now() / 60000),
     ]);
     if (sig === dramaAiSig) return;
     dramaAiSig = sig;
-    const blocked = !entry || isClosed() ||
+    const blocked = !entry || isClosed() || monitorMode() ||
       (!!role() && role() !== "owner");
     const rows = DRAMA_ROLES.map((roleDef) => {
       const assignedId = local.roleAssignments[roleDef.key] || "";
@@ -4859,6 +4864,10 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
                     `account ${account!.name} · ✅ Active · ◔ periodic check (replies ≤1 min)`)
                 : ds(`akun ${account!.name} · ✅ Aktif · ○ sedang offline (standby kedaluwarsa, mention untuk membangunkan)`,
                     `account ${account!.name} · ✅ Active · ○ currently offline (standby expired, mention to wake)`);
+      const setupServer = agentInviteServer(store.url, store.anon);
+      const serverNote = ds(
+        ` · setup menunjuk ${roomServerLabel(setupServer.url)}`,
+        ` · setup points at ${roomServerLabel(setupServer.url)}`);
       const activeNow = activation.startsWith("active-");
       const busyRole = dramaBusyRoles.has(roleDef.short);
       const buttonLabel = busyRole
@@ -4875,7 +4884,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
         `border-radius:10px;padding:10px;margin:6px 0">` +
         `<strong>@${esc(roleDef.short)} — ` +
         `${esc(ds(roleDef.label.id, roleDef.label.en))}</strong>` +
-        `<p class="note" style="margin:4px 0 8px">${esc(status)}</p>` +
+        `<p class="note" style="margin:4px 0 8px">${esc(status + serverNote)}</p>` +
         `<button class="btn ${activeNow ? "btn-secondary" : "btn-primary"}" ` +
         `type="button" data-drama-activate="${esc(roleDef.key)}" ` +
         `${blocked || busyRole ? "disabled" : ""}>` +
@@ -4884,6 +4893,8 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     dramaAiBox.innerHTML =
       `<h4 class="room-subhead">${esc(ds(
         "🤖 AI balas di grup", "🤖 AI replies in the group"))}</h4>` +
+      (monitorMode()
+        ? `<p class="note">${esc(t("roomMonitorBanner"))}</p>` : "") +
       `<p class="note">${esc(ds(
         "Aktifkan tiap peran sekali: anggota @Peran dibuat, teks setup tersalin — tempel di chat akun Muse-nya lalu kirim sekali. Sesudah itu akun itu balas sendiri di grup tiap kamu mention @Peran atau @all (standby hitungan detik + cek cadangan tiap 1 menit).",
         "Activate each role once: an @Role member is created and the setup text is copied — paste it into its Muse account's chat and send once. After that the account replies in the group whenever you mention @Role or @all (standby in seconds + 1-minute backup check)."))}</p>` +
@@ -4898,6 +4909,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   async function activateDramaRole(roleDef: DramaRole) {
     const entry = active();
     if (!entry || dramaBusyRoles.has(roleDef.short)) return;
+    if (monitorMode()) { announce(t("roomMonitorBanner")); return; }
     const assignedId =
       timdramaState().roleAssignments[roleDef.key] || "";
     const account = getAccounts().find((a) => a.id === assignedId) ??
@@ -4927,10 +4939,35 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
         } catch { link = ""; }
       }
       if (member && !link) {
-        announce(ds(
-          `✗ Anggota @${roleDef.short} sudah ada tapi tokennya tidak tersimpan/tidak valid lagi di perangkat ini. Pakai Ganti token di daftar anggota (Advanced), lalu aktifkan lagi.`,
-          `✗ Member @${roleDef.short} exists but its token is not saved/no longer valid on this device. Use Replace token in the member list (Advanced), then activate again.`));
-        return;
+        // Token tersimpan hilang/tidak cocok lagi (rotasi di
+        // perangkat lain, backup lama): jangan buntu menyuruh
+        // rotasi manual di Advanced. Satu konfirmasi di sini
+        // mengganti token anggota itu dan langsung menyiapkan
+        // teks setup baru beralamat tunnel — akun karyawan
+        // tidak login ulang, cukup tempel setup sekali.
+        const yes = await askModal({
+          title: ds(
+            `Token @${roleDef.short} tidak berlaku lagi`,
+            `@${roleDef.short}'s token no longer works`),
+          body: ds(
+            `Anggota @${roleDef.short} ada di room, tapi token yang tersimpan di perangkat ini tidak cocok lagi — itu sebabnya dia tidak membalas. Ganti tokennya sekarang dan siapkan teks setup baru? Link/setup lama @${roleDef.short} mati, akun ${account.name} tidak perlu login ulang, cukup tempel teks setup baru sekali.`,
+            `Member @${roleDef.short} exists in the room, but the token saved on this device no longer matches — that is why it does not reply. Replace its token now and prepare a fresh setup text? The old @${roleDef.short} link/setup dies, ${account.name} does not need to sign in again, just paste the new setup text once.`),
+          confirmLabel: ds(
+            "Ganti token + siapkan setup",
+            "Replace token + prepare setup"),
+          danger: true,
+        });
+        if (yes === null) return;
+        const data = await rpc(store, "roomchat_rotate_token",
+          { ...auth(entry), p_member_name: roleDef.short }) as
+          { token?: string; new_token?: string } | string;
+        const token = typeof data === "string"
+          ? data : data?.token || data?.new_token || "";
+        if (!token) throw new Error("no token returned");
+        link = inviteLink(entry, roleDef.short, token);
+        entry.links[roleDef.short] = link;
+        persist();
+        membersSig = "";
       }
       if (!member) {
         const data = await rpc(store, "roomchat_add_member", {

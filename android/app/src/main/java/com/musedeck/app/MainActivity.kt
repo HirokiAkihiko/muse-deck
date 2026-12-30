@@ -6178,24 +6178,40 @@ class MainActivity : AppCompatActivity() {
             val storedToken = room.memberTokens[role.short]
                 .orEmpty()
             if (existing != null && storedToken.isNotBlank()) {
-                val link = buildInviteLink(
-                    room.slug, role.short, storedToken,
-                    effectiveUrl(room), effectiveAnon(room),
-                    room.title
-                )
-                deliverSetupToAccount(
-                    room, account, roleSetupText(role, link), role
-                )
+                // Validasi dulu (read-only): token tersimpan
+                // bisa sudah rotasi di perangkat lain, dan
+                // setup bertoken mati membuat peran diam saja.
+                if (!beginBusy()) return
+                val started = rpcRoom(
+                    room,
+                    listOf(
+                        variant(
+                            room, "roomchat_presence",
+                            "p_name" to role.short,
+                            "p_token" to storedToken
+                        )
+                    )
+                ) { code, _, _ ->
+                    endBusy()
+                    if (code in 200..299) {
+                        val link = buildInviteLink(
+                            room.slug, role.short, storedToken,
+                            effectiveUrl(room), effectiveAnon(room),
+                            room.title
+                        )
+                        deliverSetupToAccount(
+                            room, account,
+                            roleSetupText(role, link), role
+                        )
+                    } else {
+                        confirmRotateRoleToken(room, account, role)
+                    }
+                }
+                if (!started) endBusy()
                 return
             }
             if (existing != null) {
-                announce(
-                    s(
-                        "✗ Anggota @${role.short} sudah ada tapi tokennya tidak tersimpan di HP ini. Pakai \"Ganti token ${role.short}\" di daftar anggota, lalu aktifkan lagi.",
-                        "✗ Member @${role.short} exists but its token is not saved on this phone. Use \"Replace ${role.short}'s token\" in the member list, then activate again."
-                    ),
-                    error = true
-                )
+                confirmRotateRoleToken(room, account, role)
                 return
             }
             if (!beginBusy()) return
@@ -6242,6 +6258,66 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             if (!started) endBusy()
+        }
+
+        /**
+         * Anggota peran ada tapi token tersimpan hilang/tidak
+         * cocok: satu konfirmasi mengganti token dan langsung
+         * menyiapkan setup baru beralamat tunnel. Akun karyawan
+         * tidak login ulang, cukup tempel setup sekali.
+         */
+        private fun confirmRotateRoleToken(
+            room: SavedRoom,
+            account: Account,
+            role: DramaRoleDef
+        ) {
+            confirmDialog(
+                s(
+                    "Token @${role.short} tidak berlaku lagi",
+                    "@${role.short}'s token no longer works"
+                ),
+                s(
+                    "Anggota @${role.short} ada di room, tapi token yang tersimpan di HP ini tidak cocok lagi — itu sebabnya dia tidak membalas. Ganti tokennya sekarang dan siapkan teks setup baru? Link/setup lama @${role.short} mati, akun ${account.name} tidak perlu login ulang, cukup tempel teks setup baru sekali.",
+                    "Member @${role.short} exists in the room, but the token saved on this phone no longer matches — that is why it does not reply. Replace its token now and prepare a fresh setup text? The old @${role.short} link/setup dies, ${account.name} does not need to sign in again, just paste the new setup text once."
+                ),
+                s(
+                    "Ganti token + siapkan setup",
+                    "Replace token + prepare setup"
+                )
+            ) {
+                if (!beginBusy()) return@confirmDialog
+                val started = rpcRoom(
+                    room,
+                    listOf(
+                        variant(
+                            room, "roomchat_rotate_token",
+                            "p_member_name" to role.short
+                        )
+                    )
+                ) { code, json, raw ->
+                    endBusy()
+                    val token = json?.optString("token").orEmpty()
+                    if (code in 200..299 && token.isNotEmpty()) {
+                        room.memberTokens[role.short] = token
+                        persistAll()
+                        val link = buildInviteLink(
+                            room.slug, role.short, token,
+                            effectiveUrl(room), effectiveAnon(room),
+                            room.title
+                        )
+                        refreshDetail(room, silent = true, initial = false)
+                        deliverSetupToAccount(
+                            room, account,
+                            roleSetupText(role, link), role
+                        )
+                    } else {
+                        announce(
+                            rpcErrorMessage(code, raw), error = true
+                        )
+                    }
+                }
+                if (!started) endBusy()
+            }
         }
 
         private fun monitorMode(): Boolean =
@@ -6349,6 +6425,9 @@ class MainActivity : AppCompatActivity() {
                         "account ${account?.name} · ✅ Active · ○ currently offline (standby expired, mention to wake)"
                     )
                 }
+                val setupServer = agentInviteServer(
+                    effectiveUrl(room), effectiveAnon(room)
+                ).first
                 val card = cardBox()
                 card.addView(
                     wrapLabel(
@@ -6356,7 +6435,14 @@ class MainActivity : AppCompatActivity() {
                         bold = true, color = ink
                     )
                 )
-                card.addView(wrapLabel(status))
+                card.addView(wrapLabel(
+                    status + s(
+                        " · setup menunjuk " +
+                            roomServerLabel(setupServer),
+                        " · setup points at " +
+                            roomServerLabel(setupServer)
+                    )
+                ))
                 card.addView(
                     fullButton(
                         when (activation) {
@@ -11367,8 +11453,8 @@ class MainActivity : AppCompatActivity() {
         private fun setupTextBoth(name: String, link: String): String {
             val fullLink = inviteLinkWithMode(link, "both")
             return s(
-                "Ikut roomchat sebagai \"$name\" (keduanya aktif sekaligus: standby balas hitungan detik + cek cadangan tiap 1 menit): baca https://raw.githubusercontent.com/moccalatte/muse-deck/main/roomchat/agent/SKILL.md lalu pasang dari link undangan ini (rahasia): $fullLink",
-                "Join the roomchat as \"$name\" (both active at once: standby replies in seconds + a backup check every minute): read https://raw.githubusercontent.com/moccalatte/muse-deck/main/roomchat/agent/SKILL.md and install from this invite link (secret): $fullLink"
+                "Ikut roomchat sebagai \"$name\" (keduanya aktif sekaligus: standby balas hitungan detik + cek cadangan tiap 1 menit): baca https://raw.githubusercontent.com/moccalatte/muse-deck/main/roomchat/agent/SKILL.md lalu pasang dari link ini (rahasia, ganti setup lama room ini): $fullLink",
+                "Join the roomchat as \"$name\" (both active at once: standby replies in seconds + a backup check every minute): read https://raw.githubusercontent.com/moccalatte/muse-deck/main/roomchat/agent/SKILL.md and install from this link (secret, replace any old setup for this room): $fullLink"
             )
         }
 

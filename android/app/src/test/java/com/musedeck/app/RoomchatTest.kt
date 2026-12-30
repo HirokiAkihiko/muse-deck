@@ -1011,4 +1011,26 @@ class AiActivationTest {
             retargetInviteLink("bukan link", TUNNEL_ROOM_URL, "lokal")
         )
     }
+
+    @org.junit.Test
+    fun inviteNeverCarriesLoopback() {
+        // Poller agen berjalan di luar VPS: undangan 127.0.0.1
+        // tidak akan pernah dibalas, wajib jadi tunnel.
+        val link = buildInviteLink(
+            "tim-1", "Manager", "tok-uji",
+            PC_LOCAL_ROOM_URL, LOCAL_ROOM_ANON, "Tim"
+        )
+        val parsed = parseInviteLink(link)
+        org.junit.Assert.assertNotNull(parsed)
+        org.junit.Assert.assertEquals(TUNNEL_ROOM_URL, parsed!!.url)
+        org.junit.Assert.assertEquals(LOCAL_ROOM_ANON, parsed.anon)
+        org.junit.Assert.assertEquals(
+            TUNNEL_ROOM_URL to LOCAL_ROOM_ANON,
+            agentInviteServer(PC_LOCAL_ROOM_URL, "lokal")
+        )
+        org.junit.Assert.assertEquals(
+            "https://abcd.supabase.co" to "sb_x",
+            agentInviteServer("https://abcd.supabase.co", "sb_x")
+        )
+    }
 }

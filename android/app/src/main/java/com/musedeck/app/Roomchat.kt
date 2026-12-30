@@ -171,12 +171,20 @@ fun buildInviteLink(
     anon: String,
     title: String = ""
 ): String {
+    // Undangan ditempel ke akun agen di luar mesin ini:
+    // 127.0.0.1 di sana bukan VPS ini, poller-nya tidak akan
+    // pernah membalas. Alamat lokal selalu diwakili tunnel.
+    val (inviteUrl, inviteAnon) = agentInviteServer(url, anon)
     val sb = StringBuilder("musedeck://room?")
     sb.append("room=").append(urlEncode(room))
     sb.append("&name=").append(urlEncode(name))
     sb.append("&token=").append(urlEncode(token))
-    if (url.isNotEmpty()) sb.append("&url=").append(urlEncode(url))
-    if (anon.isNotEmpty()) sb.append("&anon=").append(urlEncode(anon))
+    if (inviteUrl.isNotEmpty()) {
+        sb.append("&url=").append(urlEncode(inviteUrl))
+    }
+    if (inviteAnon.isNotEmpty()) {
+        sb.append("&anon=").append(urlEncode(inviteAnon))
+    }
     if (title.isNotEmpty()) sb.append("&title=").append(urlEncode(title))
     return sb.toString()
 }
@@ -387,8 +395,25 @@ fun resolveImportedRoomServer(
 }
 
 /**
+ * Alamat server yang boleh dibawa undangan/setup agen: lokal
+ * (127.0.0.1) dialihkan ke tunnel HTTPS server yang sama,
+ * karena poller agen berjalan di luar mesin ini. Cermin
+ * agentInviteServer di src/room-server.ts.
+ */
+fun agentInviteServer(
+    url: String,
+    anon: String
+): Pair<String, String> =
+    if (roomServerKind(url) == RoomServerKind.LOKAL) {
+        TUNNEL_ROOM_URL to LOCAL_ROOM_ANON
+    } else {
+        url.trim() to anon.trim()
+    }
+
+/**
  * Arahkan ulang link undangan ke server lain, token sama persis.
- * Link tidak terbaca dikembalikan apa adanya.
+ * Target lokal menjadi tunnel lewat buildInviteLink. Link
+ * tidak terbaca dikembalikan apa adanya.
  */
 fun retargetInviteLink(
     link: String,

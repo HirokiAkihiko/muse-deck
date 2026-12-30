@@ -5,6 +5,20 @@ All notable changes to Muse Deck. Release downloads and checksums are on
 
 ## Unreleased
 
+- **Tim Drama drama19 / PC 0.5.20 — undangan peran menjangkau
+  server lokal**: link undangan/setup agen tidak lagi membawa
+  alamat `127.0.0.1` (poller agen di akun Muse berjalan di
+  luar VPS, loopback di sana bukan server ini — peran diam
+  saja) dan undangan lama Supabase yang disegarkan kini
+  menunjuk tunnel HTTPS server lokal yang sama, token tetap.
+  Teks setup menyuruh mengganti setup lama room ini. Aktivasi
+  peran yang token tersimpannya hilang/tidak cocok tidak lagi
+  buntu: satu konfirmasi mengganti token dan menyiapkan setup
+  baru, akun karyawan tidak login ulang. Android kini
+  memvalidasi token tersimpan sebelum mengirim setup. Mode
+  pemantau memblokir aktivasi di PC seperti Android, dan kartu
+  peran menyebut server tujuan setup-nya.
+
 - **Tim Drama PC 0.5.19 — tes koneksi server lokal diperbaiki**:
   RPC ke server `http://127.0.0.1:8787` sebelumnya jatuh ke
   fetch WebView dan selalu "Failed to fetch" karena server

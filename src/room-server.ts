@@ -116,8 +116,29 @@ export function resolveImportedRoomServer(
 }
 
 /**
+ * Alamat server yang boleh dibawa link undangan/setup agen.
+ * Undangan ditempel ke akun Muse agen, dan poller-nya berjalan
+ * di luar mesin ini — 127.0.0.1 di sana bukan VPS ini, jadi
+ * undangan beralamat lokal tidak akan pernah dibalas. Server
+ * lokal selalu diwakili tunnel HTTPS-nya (server yang sama,
+ * token yang sama); server lain dipakai apa adanya.
+ */
+export function agentInviteServer(
+  url: string,
+  anon: string,
+): { url: string; anon: string } {
+  if (roomServerKind(url) === "lokal") {
+    return { url: TUNNEL_ROOM_URL, anon: LOCAL_ROOM_ANON };
+  }
+  return { url: url.trim(), anon: anon.trim() };
+}
+
+/**
  * Arahkan ulang link undangan ke server lain dengan token yang
- * sama persis. Link yang tidak terbaca dikembalikan apa adanya.
+ * sama persis. Target lokal dialihkan ke tunnel (lihat
+ * agentInviteServer): undangan lama Supabase yang disegarkan di
+ * VPS harus menunjuk alamat yang bisa dijangkau agen, bukan
+ * 127.0.0.1. Link yang tidak terbaca dikembalikan apa adanya.
  */
 export function retargetInviteLink(
   link: string,
@@ -129,8 +150,9 @@ export function retargetInviteLink(
     if (!u.searchParams.get("room") || !u.searchParams.get("token")) {
       return link;
     }
-    u.searchParams.set("url", url);
-    u.searchParams.set("anon", anon);
+    const target = agentInviteServer(url, anon);
+    u.searchParams.set("url", target.url);
+    u.searchParams.set("anon", target.anon);
     return u.toString();
   } catch {
     return link;
