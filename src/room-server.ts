@@ -47,11 +47,18 @@ export function roomServerKind(url: string): RoomServerKind {
  * CORS dan menjawab preflight OPTIONS dengan 501, jadi fetch
  * POST berheader apikey/Content-Type JSON dari WebView selalu
  * gagal "Failed to fetch" walau CSP mengizinkan loopback.
- * Backend Rust memvalidasi ulang URL (http hanya host privat)
- * dan hanya mengizinkan fungsi roomchat_*.
+ * Tunnel HTTPS ke server lokal yang sama persis masalahnya:
+ * server di balik tunnel tetap tanpa CORS, jadi Mode pemantau
+ * di PC (yang menembak tunnel) poll-nya mati senyap di
+ * preflight dan room tampil kosong walau riwayat ada di VPS
+ * (bug 0.5.24, Android tidak kena). Supabase punya CORS,
+ * tetap fetch biasa. Backend Rust memvalidasi ulang URL
+ * (http hanya host privat, https bebas) dan hanya
+ * mengizinkan fungsi roomchat_*.
  */
 export function roomRpcUsesBackend(url: string): boolean {
-  return /^http:\/\//i.test(url.trim());
+  return /^http:\/\//i.test(url.trim()) ||
+    roomServerKind(url) === "tunnel";
 }
 
 export function isSupabaseRoomUrl(url: string): boolean {

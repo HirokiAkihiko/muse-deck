@@ -162,16 +162,19 @@ ok("wiring Android: default tunnel, dialog, label, invite efektif");
 // Bug 0.5.18: RPC http loopback jatuh ke fetch WebView dan
 // mati di preflight CORS (server lokal tanpa CORS, OPTIONS 501)
 // -> tes koneksi selalu "Failed to fetch". Semua http wajib
-// lewat backend Rust; https tetap fetch biasa.
+// lewat backend Rust. Bug 0.5.24: tunnel HTTPS ke server lokal
+// yang sama juga tanpa CORS, jadi Mode pemantau PC poll-nya
+// mati senyap dan room kosong — tunnel wajib backend juga.
+// Supabase punya CORS, tetap fetch biasa.
 assert.ok(roomRpcUsesBackend(PC_LOCAL_ROOM_URL));
 assert.ok(roomRpcUsesBackend("http://localhost:8787"));
 assert.ok(roomRpcUsesBackend("http://100.64.1.2:8787"));
-assert.ok(!roomRpcUsesBackend(TUNNEL_ROOM_URL));
+assert.ok(roomRpcUsesBackend(TUNNEL_ROOM_URL));
 assert.ok(!roomRpcUsesBackend("https://abcd.supabase.co"));
 const roomchatTs = read("src/roomchat.ts");
 assert.match(roomchatTs, /if \(roomRpcUsesBackend\(store\.url\)\)/);
 assert.ok(!roomchatTs.includes("localhost|127"));
-ok("RPC http termasuk loopback lewat backend Rust, https fetch");
+ok("RPC http + tunnel lewat backend Rust, Supabase fetch");
 
 // Aktivasi peran sembuh sendiri: token tidak cocok -> satu
 // konfirmasi rotasi + setup baru, bukan buntu Advanced.

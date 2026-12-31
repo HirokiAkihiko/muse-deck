@@ -1585,12 +1585,14 @@ export function isRetryableMediaError(e: unknown): boolean {
 }
 
 async function rpc(store: RoomStore, fn: string, body: Record<string, unknown>) {
-  // Semua server http (lokal 127.0.0.1, Tailscale, LAN): RPC
-  // lewat backend Rust yang memvalidasi ulang URL-nya. Fetch
-  // WebView ke http loopback memang lolos CSP, tapi server
-  // room lokal tanpa CORS menjawab preflight OPTIONS 501,
-  // jadi tes koneksi selalu "Failed to fetch" (bug 0.5.18).
-  // https tetap fetch biasa (jalur proxy aplikasi tidak berubah).
+  // Semua server http (lokal 127.0.0.1, Tailscale, LAN) dan
+  // tunnel HTTPS ke server lokal yang sama: RPC lewat backend
+  // Rust yang memvalidasi ulang URL-nya. Fetch WebView memang
+  // lolos CSP, tapi server room lokal tanpa CORS menjawab
+  // preflight OPTIONS 501, jadi tes koneksi selalu "Failed to
+  // fetch" (bug 0.5.18 lokal, 0.5.24 tunnel Mode pemantau PC).
+  // Supabase https tetap fetch biasa (punya CORS, jalur proxy
+  // aplikasi tidak berubah).
   if (roomRpcUsesBackend(store.url)) {
     let status: number, text: string;
     try {
@@ -1668,6 +1670,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   let lastInfoTry = 0;
   let lastMessageId = 0;
   let pollBusy = false;
+  let lastPollError = "";
   // Quoted reply being composed (real server reply_to, never a
   // body-prefix fake). Cleared on room switch and after sending.
   let replyTo: { id: number; from: string; excerpt: string } | null = null;
@@ -3624,11 +3627,17 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
         tasks = taskData.tasks || [];
       } catch { /* keep last tasks; next poll retries */ }
       if (connState !== "ok") connState = "ok";
+      lastPollError = "";
       renderAll();
-    } catch {
-      // Polling stays quiet; explicit actions surface errors. The
-      // pill still tells the truth that the stream is not live.
-      if (connState === "ok") { connState = "saved"; renderConn(); }
+    } catch (e) {
+      // Poll gagal tidak boleh senyap total: room kosong tanpa
+      // sebab terbaca seperti riwayat hilang (bug 0.5.24 tunnel
+      // CORS). Pill jadi bad dan status menyebut sebabnya sekali
+      // per pesan error yang sama; poll berikutnya yang sukses
+      // mengembalikan pill ke ok.
+      connState = "bad"; renderConn();
+      const msg = friendly(e);
+      if (msg !== lastPollError) { lastPollError = msg; status(msg); }
     } finally { pollBusy = false; }
   }
 
