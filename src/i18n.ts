@@ -214,6 +214,7 @@ const STRINGS: Record<string, { en: string; id: string }> = {
   roomTaskDeleted: { en: "✓ Task deleted.", id: "✓ Tugas dihapus." },
   roomStepChat: { en: "Room chat", id: "Obrolan room" },
   roomEmptyChat: { en: "No messages yet. Tick your accounts on the left, then send the first message.", id: "Belum ada pesan. Centang akunmu di sebelah kiri, lalu kirim pesan pertama." },
+  roomEmptyChatMonitor: { en: "No messages loaded yet. Monitor mode loads history from the worker device over the tunnel — do not tick accounts on this device. If it stays empty, check the room server label above.", id: "Belum ada pesan termuat. Mode pemantau memuat riwayat dari perangkat pekerja lewat tunnel — jangan centang akun di perangkat ini. Kalau tetap kosong, cek label server room di atas." },
   roomChatNoRoom: { en: "No room is open, so there is no chat to show. Create a room or join from a link on the left.", id: "Belum ada room yang dibuka, jadi belum ada chat. Buat room atau gabung dari link di sebelah kiri." },
   roomInputPlaceholder: { en: "Message the room… (Enter to send, Shift+Enter for a new line)", id: "Pesan ke room… (Enter kirim, Shift+Enter baris baru)" },
   roomSend: { en: "Send to room", id: "Kirim ke room" },

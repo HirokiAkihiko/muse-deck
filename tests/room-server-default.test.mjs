@@ -236,4 +236,22 @@ assert.match(i18nTs, /server otomatis ke tunnel; mati = kembali ke server lokal/
 assert.match(i18nTs, /roomMonitorServer:/);
 ok("toggle pemantau PC: nyala ke tunnel, mati ke lokal, kustom aman");
 
+// Pemantau yang sudah nyala sebelum update tidak melewati handler
+// toggle: URL lama harus diselaraskan saat init + sesudah impor
+// backup, kalau tidak poll gagal senyap dan room tampil kosong
+// padahal riwayat ada di perangkat pekerja (keluhan client
+// 31 Des 2026). Teks kosong mode pemantau tidak boleh menyuruh
+// mencentang akun di perangkat pemantau.
+assert.match(roomchatTs, /const reconcileMonitorServer = \(\): boolean => \{/);
+assert.match(roomchatTs,
+  /if \(!monitorMode\(\)\) return false;\s*\n\s*const next = monitorModeServer\(true, store\.url, store\.anon\);/);
+assert.equal(
+  (roomchatTs.match(/reconcileMonitorServer\(\);/g) || []).length, 2,
+  "reconcile dipanggil saat init dan sesudah impor backup");
+assert.match(roomchatTs,
+  /monitorMode\(\) \? "roomEmptyChatMonitor" : "roomEmptyChat"/);
+assert.match(i18nTs, /roomEmptyChatMonitor:/);
+assert.match(i18nTs, /jangan centang akun di perangkat ini/);
+ok("pemantau nyala sebelum update: URL diselaraskan, teks kosong jujur");
+
 console.log(`\n${passed} passed`);

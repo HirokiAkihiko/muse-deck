@@ -1698,6 +1698,20 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
   const LS_BRIDGE = "muse-deck.roomchat.bridge";
   const LS_MONITOR = "muse-deck.roomchat.monitorMode";
   const monitorMode = () => localStorage.getItem(LS_MONITOR) === "1";
+  // Mode pemantau yang sudah nyala sebelum update tidak pernah
+  // melewati handler toggle, jadi URL lama (server lokal di PC
+  // pemantau / Supabase lama) tetap kepakai diam-diam: poll gagal
+  // senyap dan room tampil kosong padahal riwayat ada di VPS.
+  // Selaraskan tiap init + sesudah impor backup; hanya saat
+  // pemantau nyala, server kustom tidak ditimpa, token utuh.
+  const reconcileMonitorServer = (): boolean => {
+    if (!monitorMode()) return false;
+    const next = monitorModeServer(true, store.url, store.anon);
+    if (!next.changed) return false;
+    store.url = next.url; store.anon = next.anon;
+    return true;
+  };
+  reconcileMonitorServer();
   const loadBridge = (): Record<string, BridgeCfg> => {
     try {
       const raw = JSON.parse(localStorage.getItem(LS_BRIDGE) || "{}") as
@@ -2252,7 +2266,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     if (adv) adv.open = false;
     const entry = active();
     $("room-messages").innerHTML =
-      `<p class="note room-empty">${esc(t(entry ? "roomEmptyChat" : "roomChatNoRoom"))}</p>`;
+      `<p class="note room-empty">${esc(t(entry ? (monitorMode() ? "roomEmptyChatMonitor" : "roomEmptyChat") : "roomChatNoRoom"))}</p>`;
     $("room-members").textContent = "";
   }
 
@@ -5204,7 +5218,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     renderPrompts();
     updateBroadcastCount();
     const empty = $("room-messages").querySelector(".room-empty");
-    if (empty) empty.textContent = t(active() ? "roomEmptyChat" : "roomChatNoRoom");
+    if (empty) empty.textContent = t(active() ? (monitorMode() ? "roomEmptyChatMonitor" : "roomEmptyChat") : "roomChatNoRoom");
     if (store.url && store.anon && connState !== "bad") saveStatus(t("roomSaved"));
     renderFindBar();
     if (attachments.length) renderAttachments();
@@ -5215,6 +5229,7 @@ export function initRoomchat(getAccounts: () => Array<{ id: string; name: string
     store.url = fresh.url; store.anon = fresh.anon;
     store.rooms = fresh.rooms; store.active = fresh.active;
     store.lastName = fresh.lastName;
+    reconcileMonitorServer();
     connState = store.url && store.anon ? "saved" : "off";
     fillSupabaseFields();
     ($("room-setup") as HTMLDetailsElement).open = !(store.url && store.anon);
